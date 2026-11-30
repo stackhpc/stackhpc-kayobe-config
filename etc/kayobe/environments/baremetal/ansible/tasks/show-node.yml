@@ -1,0 +1,27 @@
+---
+- name: Show baremetal node
+  ansible.builtin.command:
+    cmd: "{{ baremetal_venv }}/bin/openstack baremetal node show {{ inventory_hostname }} -f json"
+  register: node_show
+  changed_when: false
+
+- name: Parse baremetal node
+  ansible.builtin.set_fact:
+    ironic_node: "{{ node_show.stdout | from_json }}"
+
+- name: Set baremetal node facts
+  ansible.builtin.set_fact:
+    provision_state: "{{ ironic_node['provision_state'] }}"
+    power_state: "{{ ironic_node['power_state'] }}"
+    maintenance: "{{ ironic_node['maintenance'] }}"
+    resource_class: "{{ ironic_node['resource_class'] }}"
+    inspect_interface: "{{ ironic_node['inspect_interface'] }}"
+    network_interface: "{{ ironic_node['network_interface'] }}"
+    node_uuid: "{{ ironic_node['uuid'] }}"
+    deploy_kernel: "{{ ironic_node['driver_info'].get('deploy_kernel') }}"
+    deploy_ramdisk: "{{ ironic_node['driver_info'].get('deploy_ramdisk') }}"
+    kayobe_bmc_up: "{{ ironic_node['extra'].get('kayobe_bmc_up') }}"
+    kayobe_redfish_inspect_done: "{{ ironic_node['extra'].get('kayobe_redfish_inspect_done') }}"
+    kayobe_agent_inspect_done: "{{ ironic_node['extra'].get('kayobe_agent_inspect_done') }}"
+    kayobe_clean_done: "{{ ironic_node['extra'].get('kayobe_clean_done') }}"
+    kayobe_released: "{{ ironic_node['extra'].get('kayobe_released') }}"

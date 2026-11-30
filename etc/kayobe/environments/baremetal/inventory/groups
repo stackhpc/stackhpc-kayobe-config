@@ -1,10 +1,35 @@
-[baremetal-idrac]
-[baremetal-ipmi]
-[baremetal-redfish]
+# NOTE: Prefer redfish; avoid ipmi on new deployments.
 
+[baremetal-compute-ipmi]
+[baremetal-compute-redfish]
+
+[baremetal-overcloud-ipmi]
+[baremetal-overcloud-redfish]
+
+# See add-port-groups.yml.
+[baremetal-compute-is-bonded]
+
+# Tenant instances.
+[baremetal-tenant:children]
+baremetal-compute-ipmi
+baremetal-compute-redfish
+
+# Overcloud hosts, see provision-nova.yml.
+[baremetal-overcloud:children]
+baremetal-overcloud-ipmi
+baremetal-overcloud-redfish
+
+[baremetal-ipmi:children]
+baremetal-compute-ipmi
+baremetal-overcloud-ipmi
+
+[baremetal-redfish:children]
+baremetal-compute-redfish
+baremetal-overcloud-redfish
+
+# Driver groups listed so their group_vars take precedence.
 [baremetal-compute:children]
-baremetal-idrac
+baremetal-tenant
+baremetal-overcloud
 baremetal-ipmi
 baremetal-redfish
-
-[baremetal-compute-is-bonded]

@@ -1,0 +1,9 @@
+---
+# Records the time a workflow stage completed in the node's extra field.
+# Requires: marker.
+- name: Set {{ marker }}
+  ansible.builtin.command:
+    cmd: >-
+      {{ baremetal_venv }}/bin/openstack baremetal node set {{ inventory_hostname }}
+      --extra {{ marker }}={{ now(utc=true, fmt='%Y-%m-%dT%H:%M:%SZ') }}
+  changed_when: true

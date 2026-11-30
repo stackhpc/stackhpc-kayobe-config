@@ -1,0 +1,58 @@
+---
+- name: Install OpenStack client
+  ansible.builtin.import_playbook: install-openstack-cli.yml
+
+- name: Ensure baremetal nodes do not override the IPA deploy images
+  hosts: baremetal-compute
+  gather_facts: false
+  max_fail_percentage: >-
+    {{ baremetal_compute_register_max_fail_percentage |
+       default(baremetal_compute_max_fail_percentage) |
+       default(kayobe_max_fail_percentage) |
+       default(100) }}
+  tags:
+    - baremetal
+
+  tasks:
+    - name: Show and check baremetal node
+      delegate_to: "{{ baremetal_controller }}"
+      vars:
+        # NOTE: Respect the controller's ansible_host when delegating.
+        ansible_host: "{{ hostvars[baremetal_controller].ansible_host | default(baremetal_controller) }}"
+      environment: "{{ openstack_auth_env }}"
+      block:
+
+        - name: Show baremetal node
+          ansible.builtin.import_tasks: tasks/show-node.yml
+
+        - when: deploy_kernel is truthy or deploy_ramdisk is truthy
+          block:
+
+            - name: Put node into maintenance mode
+              ansible.builtin.command:
+                cmd: "{{ baremetal_venv }}/bin/openstack baremetal node maintenance set {{ inventory_hostname }}"
+              register: node_maint_set
+              when: maintenance is falsy
+              changed_when: true
+
+            - name: Unset IPA image flags
+              ansible.builtin.command:
+                cmd: >-
+                  {{ baremetal_venv }}/bin/openstack baremetal node unset {{ inventory_hostname }}
+                  {% if deploy_kernel is truthy %}
+                  --driver-info deploy_kernel
+                  {% endif %}
+                  {% if deploy_ramdisk is truthy %}
+                  --driver-info deploy_ramdisk
+                  {% endif %}
+              register: node_set
+              changed_when: true
+
+          always:
+
+            - name: Bring node out of maintenance mode
+              ansible.builtin.command:
+                cmd: "{{ baremetal_venv }}/bin/openstack baremetal node maintenance unset {{ inventory_hostname }}"
+              register: node_maint_unset
+              when: node_maint_set is changed
+              changed_when: true

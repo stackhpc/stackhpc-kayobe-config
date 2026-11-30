@@ -1,0 +1,53 @@
+---
+- name: Install OpenStack client
+  ansible.builtin.import_playbook: install-openstack-cli.yml
+
+- name: Clear previous inspection state of baremetal nodes
+  hosts: baremetal-redfish
+  gather_facts: false
+  max_fail_percentage: >-
+    {{ baremetal_compute_register_max_fail_percentage |
+       default(baremetal_compute_max_fail_percentage) |
+       default(kayobe_max_fail_percentage) |
+       default(100) }}
+  tags:
+    - baremetal
+
+  tasks:
+    - name: Show and check baremetal node
+      delegate_to: "{{ baremetal_controller }}"
+      vars:
+        # NOTE: Respect the controller's ansible_host when delegating.
+        ansible_host: "{{ hostvars[baremetal_controller].ansible_host | default(baremetal_controller) }}"
+      environment: "{{ openstack_auth_env }}"
+      block:
+
+        - name: Show baremetal node
+          ansible.builtin.import_tasks: tasks/show-node.yml
+
+        - name: Check BMC is up
+          ansible.builtin.import_tasks: tasks/check-bmc.yml
+
+        - name: Fail if node is not manageable or available
+          ansible.builtin.fail:
+            msg: "{{ inventory_hostname }} has the wrong provision_state: {{ provision_state }}"
+          when: provision_state not in ["manageable", "available", "inspect failed", "clean failed"]
+
+        - name: Move node back to manageable
+          ansible.builtin.command:
+            cmd: "{{ baremetal_venv }}/bin/openstack baremetal node manage {{ inventory_hostname }} --wait 300"
+          changed_when: true
+          when: provision_state in ["available", "clean failed"]
+
+        # NOTE: Clearing kayobe_clean_done makes step 4 clean it again.
+        - name: Unset inspection and cleaning flags
+          ansible.builtin.command:
+            cmd: >-
+              {{ baremetal_venv }}/bin/openstack baremetal node unset {{ inventory_hostname }}
+              {% for flag in _flags %}--extra {{ flag }} {% endfor %}
+          changed_when: true
+          when: _flags | length > 0
+          vars:
+            _flags: >-
+              {{ ['kayobe_redfish_inspect_done', 'kayobe_agent_inspect_done', 'kayobe_clean_done']
+                 | select('in', ironic_node.extra) | list }}
