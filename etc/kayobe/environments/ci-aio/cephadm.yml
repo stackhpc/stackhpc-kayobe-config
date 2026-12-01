@@ -6,7 +6,9 @@ cephadm_package_update: true
 
 # No Tentacle cephadm is published for Ubuntu noble, so keep Ceph on Squid there for now.
 cephadm_ceph_release: "{{ 'squid' if os_distribution == 'ubuntu' else 'tentacle' }}"
-cephadm_image_tag: "{{ 'v19.2.7' if os_distribution == 'ubuntu' else 'v20.2.5' }}"
+# Squid 19.2.6 and Tentacle 20.2.4 added CephX aes256k credentials, which the
+# Noble kernel cannot load, so pin Ubuntu to the last release without them.
+cephadm_image_tag: "{{ 'v19.2.5' if os_distribution == 'ubuntu' else 'v20.2.5' }}"
 
 # Claim the blank volume attached by terraform. Skips partitioned
 # boot volume which is the other one on aio
