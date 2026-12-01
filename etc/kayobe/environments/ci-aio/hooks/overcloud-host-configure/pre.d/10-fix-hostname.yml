@@ -1,1 +1,8 @@
-../../../../../ansible/fixes/fix-hostname.yml
+---
+# cephadm refuses to bootstrap on an FQDN hostname. Skipped when Cinder is
+# disabled, as on upgrade jobs, where the previous release has already
+# deployed MariaDB under the original hostname and renaming it breaks the
+# database.
+- name: Fix the hostname when Ceph is deployed
+  import_playbook: "{{ lookup('env', 'KAYOBE_CONFIG_PATH') }}/ansible/fixes/fix-hostname.yml"
+  when: kolla_enable_cinder | bool
