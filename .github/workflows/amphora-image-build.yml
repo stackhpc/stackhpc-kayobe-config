@@ -10,6 +10,11 @@ on:
         options:
           - SMS Lab
           - Leafcloud
+      create_skc_pr:
+        description: Propose a PR to update the Amphora image tag?
+        type: boolean
+        required: false
+        default: true
     secrets:
       KAYOBE_VAULT_PASSWORD_CI_BUILDER:
         required: true
@@ -31,17 +36,21 @@ jobs:
   amphora-image-build:
     name: Build Amphora image
     if: github.repository == 'stackhpc/stackhpc-kayobe-config'
-    environment: ${{ inputs.runner_env }}
+    environment:
+      name: ${{ inputs.runner_env }}
+      deployment: false
     runs-on: ${{ needs.runner-selection.outputs.runner_name_image_build }}
     needs:
       - runner-selection
-    permissions: {}
+    permissions:
+      # Required to dispatch the Amphora image tag update workflow.
+      actions: write
     steps:
 
       - name: Install Package dependencies
         run: |
           sudo apt update &&
-          sudo apt install -y git unzip nodejs python3-pip python3-venv openssh-server openssh-client jq
+          sudo apt install -y git unzip nodejs python3-pip python3-venv openssh-server openssh-client jq gh
 
       - name: Start the SSH service
         run: |
@@ -102,9 +111,8 @@ jobs:
           ssh_public_key = "id_rsa.pub"
           ssh_username = "ubuntu"
           aio_vm_name = "skc-amphora-image-builder"
-          # Must be an Ubuntu Jammy host to successfully build all images
           # This MUST NOT be an LVM image. It can cause confusing conficts with the built image.
-          aio_vm_image = "${{ vars.HOST_IMAGE_BUILD_IMAGE }}"
+          aio_vm_image = "${{ vars.HOST_IMAGE_BUILD_IMAGE_GAZPACHO }}"
           aio_vm_flavor = "${{ vars.HOST_IMAGE_BUILD_FLAVOR }}"
           aio_vm_network = "${{ vars.HOST_IMAGE_BUILD_NETWORK }}"
           aio_vm_subnet = "${{ vars.HOST_IMAGE_BUILD_SUBNET }}"
@@ -272,3 +280,21 @@ jobs:
           OS_APPLICATION_CREDENTIAL_ID: ${{ secrets.OS_APPLICATION_CREDENTIAL_ID }}
           OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APPLICATION_CREDENTIAL_SECRET }}
         if: always()
+
+      - name: Trigger Amphora image tag update
+        run: |
+          gh workflow run \
+          update-amphora-image-tag.yml \
+          --repo stackhpc/stackhpc-kayobe-config \
+          --ref "$BRANCH_NAME" \
+          -f amphora_tag="$AMPHORA_TAG"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
+          AMPHORA_TAG: ${{ steps.image_tag.outputs.image_tag }}
+        if: ${{ inputs.create_skc_pr && steps.build_amphora.outcome == 'success' }}
+
+      - name: Display link to Amphora image tag update workflow
+        run: |
+          echo "::notice Amphora image tag update workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/update-amphora-image-tag.yml"
+        if: ${{ inputs.create_skc_pr && steps.build_amphora.outcome == 'success' }}
