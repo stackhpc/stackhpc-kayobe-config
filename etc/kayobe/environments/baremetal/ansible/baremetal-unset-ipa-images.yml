@@ -21,13 +21,11 @@
         ansible_host: "{{ hostvars[baremetal_controller].ansible_host | default(baremetal_controller) }}"
       environment: "{{ openstack_auth_env }}"
       block:
-
         - name: Show baremetal node
           ansible.builtin.import_tasks: tasks/show-node.yml
 
         - when: deploy_kernel is truthy or deploy_ramdisk is truthy
           block:
-
             - name: Put node into maintenance mode
               ansible.builtin.command:
                 cmd: "{{ baremetal_venv }}/bin/openstack baremetal node maintenance set {{ inventory_hostname }}"
@@ -49,7 +47,6 @@
               changed_when: true
 
           always:
-
             - name: Bring node out of maintenance mode
               ansible.builtin.command:
                 cmd: "{{ baremetal_venv }}/bin/openstack baremetal node maintenance unset {{ inventory_hostname }}"
