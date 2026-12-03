@@ -27,4 +27,6 @@
   vars:
     reboot_hosts: fix-hostname
     reboot_with_bootstrap_user: true
-  when: current_hostname.stdout != inventory_hostname
+  when:
+    - current_hostname.stdout != inventory_hostname
+    - fix_hostname_reboot | default(true) | bool
