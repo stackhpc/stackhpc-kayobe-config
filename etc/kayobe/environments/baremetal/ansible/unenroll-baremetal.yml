@@ -1,0 +1,46 @@
+---
+- name: Install OpenStack client
+  ansible.builtin.import_playbook: install-openstack-cli.yml
+
+- name: Ensure baremetal nodes are removed from ironic
+  hosts: baremetal-compute
+  gather_facts: false
+  max_fail_percentage: >-
+    {{ baremetal_compute_register_max_fail_percentage |
+       default(baremetal_compute_max_fail_percentage) |
+       default(kayobe_max_fail_percentage) |
+       default(100) }}
+  tags:
+    - baremetal
+  tasks:
+    - name: Unenroll baremetal node
+      block:
+        - name: Show baremetal node
+          ansible.builtin.command:
+            cmd: "{{ baremetal_venv }}/bin/openstack baremetal node show -f json {{ inventory_hostname }}"
+          register: node_show
+          failed_when:
+            - '"HTTP 404" not in node_show.stderr'
+            - node_show.rc != 0
+          changed_when: false
+
+        - name: Fail if node is not enroll or manageable
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }} is in provision state
+              '{{ (node_show.stdout | from_json)['provision_state'] }}' so cannot be unenrolled.
+              Move it to manageable first.
+          when:
+            - node_show.rc == 0
+            - (node_show.stdout | from_json)['provision_state'] not in ["enroll", "manageable"]
+
+        - name: Delete baremetal nodes
+          ansible.builtin.command:
+            cmd: "{{ baremetal_venv }}/bin/openstack baremetal node delete {{ inventory_hostname }}"
+          changed_when: true
+          when: node_show.rc == 0
+      delegate_to: "{{ baremetal_controller }}"
+      vars:
+        # NOTE: Respect the controller's ansible_host when delegating.
+        ansible_host: "{{ hostvars[baremetal_controller].ansible_host | default(baremetal_controller) }}"
+      environment: "{{ openstack_auth_env }}"

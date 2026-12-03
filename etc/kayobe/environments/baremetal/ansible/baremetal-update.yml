@@ -1,0 +1,132 @@
+---
+- name: Install OpenStack client
+  ansible.builtin.import_playbook: install-openstack-cli.yml
+
+- name: Ensure baremetal node fields match configured group vars
+  hosts: baremetal-compute
+  gather_facts: false
+  max_fail_percentage: >-
+    {{ baremetal_compute_update_max_fail_percentage |
+       default(baremetal_compute_max_fail_percentage) |
+       default(kayobe_max_fail_percentage) |
+       default(100) }}
+  tags:
+    - baremetal
+  vars:
+    baremetal_update_unsafe_states:
+      - active
+      - deploying
+      - wait call-back
+      - rescue
+      - rescuing
+    # Node fields, each set from ironic_<field>.
+    ironic_update_fields:
+      - driver
+      - resource_class
+      - bios_interface
+      - boot_interface
+      - console_interface
+      - deploy_interface
+      - inspect_interface
+      - management_interface
+      - network_interface
+      - power_interface
+      - raid_interface
+      - rescue_interface
+      - storage_interface
+      - vendor_interface
+  tasks:
+    - name: Check Ironic variables are defined
+      ansible.builtin.assert:
+        that:
+          - ironic_driver | default('', true) | length > 0
+          - ironic_properties | default({}, true) | length > 0
+          - ironic_resource_class | default('', true) | length > 0
+        fail_msg: One or more Ironic variables are undefined.
+
+    - name: Update baremetal node
+      block:
+        - name: Show baremetal node
+          ansible.builtin.import_tasks: tasks/show-node.yml
+
+        # NOTE: Report mismatches even for nodes that are not updated.
+        - name: Determine field mismatches
+          ansible.builtin.set_fact:
+            ironic_field_mismatches: >-
+              {{ ironic_field_mismatches | default([]) +
+                 [{'option': item | replace('_', '-'), 'value': lookup('vars', 'ironic_' ~ item)}] }}
+          loop: "{{ ironic_update_fields }}"
+          when:
+            - lookup('vars', 'ironic_' ~ item, default='') | default('', true) | length > 0
+            - (ironic_node[item] | default('', true)) != lookup('vars', 'ironic_' ~ item)
+            - item != 'resource_class' or ironic_node.extra.kayobe_released is defined
+
+        # NOTE: Skip capabilities, which inspection also sets.
+        - name: Determine property mismatches
+          ansible.builtin.set_fact:
+            ironic_property_mismatches: >-
+              {{ ironic_property_mismatches | default([]) +
+                 [{'key': item.key, 'value': item.value}] }}
+          loop: "{{ ironic_properties | dict2items | rejectattr('key', 'equalto', 'capabilities') }}"
+          loop_control:
+            label: "{{ item.key }}"
+          when: (ironic_node.properties[item.key] | default('') | string) != (item.value | string)
+
+        - name: Report node still needs updating
+          ansible.builtin.debug:
+            msg: >-
+              {{ inventory_hostname }} is in provision state
+              '{{ ironic_node.provision_state }}' so was not updated, but
+              still needs updating: fields={{ ironic_field_mismatches | default([]) }}
+              properties={{ ironic_property_mismatches | default([]) }}
+          when:
+            - ironic_node.provision_state in baremetal_update_unsafe_states
+            - >-
+              (ironic_field_mismatches | default([]) | length > 0) or
+              (ironic_property_mismatches | default([]) | length > 0)
+
+        - name: Report node skipped, already in sync
+          ansible.builtin.debug:
+            msg: >-
+              {{ inventory_hostname }} is in provision state
+              '{{ ironic_node.provision_state }}', skipped field update but
+              no mismatches were found.
+          when:
+            - ironic_node.provision_state in baremetal_update_unsafe_states
+            - (ironic_field_mismatches | default([]) | length == 0)
+            - (ironic_property_mismatches | default([]) | length == 0)
+
+        - name: Update mismatched baremetal node fields
+          ansible.builtin.command:
+            cmd: >-
+              {{ baremetal_venv }}/bin/openstack baremetal node set {{ inventory_hostname }}
+              {% for m in ironic_field_mismatches | default([]) %}
+              --{{ m.option }} {{ m.value | quote }}
+              {% endfor %}
+              {% for m in ironic_property_mismatches | default([]) %}
+              --property {{ (m.key ~ '=' ~ (m.value | to_json if m.value is mapping or (m.value is sequence and m.value is not string) else m.value)) | quote }}
+              {% endfor %}
+          register: node_set
+          changed_when: true
+          when:
+            - ironic_node.provision_state not in baremetal_update_unsafe_states
+            - >-
+              (ironic_field_mismatches | default([]) | length > 0) or
+              (ironic_property_mismatches | default([]) | length > 0)
+
+        - name: Report updated fields
+          ansible.builtin.debug:
+            msg: >-
+              Updated {{ inventory_hostname }}:
+              fields={{ ironic_field_mismatches | default([]) }}
+              properties={{ ironic_property_mismatches | default([]) }}
+          when:
+            - ironic_node.provision_state not in baremetal_update_unsafe_states
+            - >-
+              (ironic_field_mismatches | default([]) | length > 0) or
+              (ironic_property_mismatches | default([]) | length > 0)
+      delegate_to: "{{ baremetal_controller }}"
+      vars:
+        # NOTE: Respect the controller's ansible_host when delegating.
+        ansible_host: "{{ hostvars[baremetal_controller].ansible_host | default(baremetal_controller) }}"
+      environment: "{{ openstack_auth_env }}"

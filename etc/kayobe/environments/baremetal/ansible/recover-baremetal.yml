@@ -1,0 +1,64 @@
+---
+- name: Install OpenStack client
+  ansible.builtin.import_playbook: install-openstack-cli.yml
+
+- name: Recover baremetal machines
+  hosts: baremetal-redfish
+  gather_facts: false
+  tasks:
+    - name: Recover baremetal node
+      delegate_to: "{{ baremetal_controller }}"
+      vars:
+        # NOTE: Respect the controller's ansible_host when delegating.
+        ansible_host: "{{ hostvars[baremetal_controller].ansible_host | default(baremetal_controller) }}"
+      environment: "{{ openstack_auth_env }}"
+      block:
+        - name: Show baremetal node
+          ansible.builtin.import_tasks: tasks/show-node.yml
+
+        - name: Recover BMC
+          when: provision_state in ['deploy failed', 'error', 'clean failed']
+          block:
+            - name: Reboot BMC
+              community.general.redfish_command:
+                category: Manager
+                command: PowerReboot
+                baseuri: "{{ baremetal_redfish_url | urlsplit('netloc') }}"
+                username: "{{ ironic_username }}"
+                password: "{{ ironic_password }}"
+                validate_certs: "{{ baremetal_redfish_validate_certs }}"
+                ca_path: "{{ baremetal_redfish_ca_path or omit }}"
+
+            - name: Wait 300 seconds for the BMC port to become open
+              ansible.builtin.wait_for:
+                port: "{{ baremetal_redfish_url | urlsplit('port') or 443 }}"
+                host: "{{ baremetal_redfish_url | urlsplit('hostname') }}"
+                delay: 20
+                timeout: 300
+
+            - name: Check BMC back up again
+              ansible.builtin.import_tasks: tasks/check-bmc.yml
+              vars:
+                bmc_check_retries: 24  # 24 * 5 seconds = 2 minutes
+                bmc_check_delay: 5
+
+        - name: Clear stale cleaning marker
+          ansible.builtin.command: >-
+            {{ baremetal_venv }}/bin/openstack baremetal node unset {{ inventory_hostname }}
+            --extra kayobe_clean_done
+          changed_when: true
+          when:
+            - provision_state == 'clean failed'
+            - kayobe_clean_done is truthy
+
+        - name: Manage baremetals in 'clean failed' state
+          ansible.builtin.command: "{{ baremetal_venv }}/bin/openstack baremetal node manage {{ inventory_hostname }}"
+          when: provision_state == 'clean failed'
+
+        - name: Undeploy baremetals in 'deploy failed' or 'error' state
+          ansible.builtin.command: "{{ baremetal_venv }}/bin/openstack baremetal node undeploy {{ inventory_hostname }} --wait 1800"
+          changed_when: true
+          when: provision_state in ['deploy failed', 'error']
+
+- name: Make baremetal nodes available
+  ansible.builtin.import_playbook: ./baremetal-4-clean.yml

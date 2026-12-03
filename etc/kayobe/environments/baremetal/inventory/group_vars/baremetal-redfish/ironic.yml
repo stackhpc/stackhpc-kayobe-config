@@ -1,13 +1,18 @@
 ---
 ironic_driver: redfish
 
-ironic_driver_info:
-  redfish_address: "{{ ironic_redfish_address }}"
-  redfish_username: "{{ ironic_redfish_username }}"
-  redfish_password: "{{ ironic_redfish_password }}"
+# The old ironic_redfish_* names still override, for existing host overrides.
+ironic_address: "{{ ironic_redfish_address | default(redfish_address | default(ipmi_address, true)) }}"
+ironic_username: "{{ ironic_redfish_username | default(secrets_redfish_baremetal_username | default(inspector_redfish_username)) }}"
+ironic_password: "{{ ironic_redfish_password | default(secrets_redfish_baremetal_password | default(inspector_redfish_password)) }}"
+
+ironic_driver_info_extra:
   redfish_verify_ca: "{{ ironic_redfish_verify_ca }}"
 
-ironic_redfish_verify_ca: false
-ironic_redfish_address: "{{ redfish_address }}"
-ironic_redfish_username: "{{ secrets_redfish_baremetal_username }}"
-ironic_redfish_password: "{{ secrets_redfish_baremetal_password }}"
+ironic_bios_interface: "redfish"
+ironic_boot_interface: "redfish-virtual-media"
+ironic_console_interface: "no-console"
+ironic_inspect_interface: "redfish"
+ironic_management_interface: "redfish"
+ironic_power_interface: "redfish"
+ironic_raid_interface: "agent"
