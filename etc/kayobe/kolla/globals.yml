@@ -69,3 +69,5 @@ prometheus_blackbox_exporter_endpoints_kayobe:
     enabled: "{{ seed_pulp_container_enabled | bool }}"
 
 prometheus_openstack_exporter_interval: "{{ stackhpc_prometheus_openstack_exporter_interval }}s"
+
+prometheus_node_exporter_targets_extra: {{ groups['node-exporter'] | map('extract', hostvars, 'node_exporter_target') | list | to_json }}

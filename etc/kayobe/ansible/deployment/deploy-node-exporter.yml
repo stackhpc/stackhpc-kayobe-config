@@ -1,0 +1,29 @@
+---
+- name: Add hosts entry
+  # NOTE: To be strictly correct we should use kolla inventory and the prometheus-server group
+  hosts: monitoring
+  gather_facts: false
+  tags: node-exporter-etc-hosts
+  tasks:
+    - name: Add node exporter to /etc/hosts
+      blockinfile:
+        path: /etc/hosts
+        marker_begin: BEGIN KAYOBE-CONFIG NODE EXPORTER
+        marker_end: END KAYOBE-CONFIG NODE EXPORTER
+        block: |
+          {% for host in groups['node-exporter'] %}
+          {% if node_exporter_net_name | net_ip(host) %}
+          {{ node_exporter_net_name | net_ip(host) }} {{ host }}
+          {% endif %}
+          {% endfor %}
+      become: true
+
+- name: Install node exporter
+  hosts: node-exporter
+  gather_facts: false
+  tags: node-exporter-install
+  tasks:
+    - include_role:
+        name: geerlingguy.node_exporter
+      vars:
+        ansible_become: true

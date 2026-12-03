@@ -1,0 +1,16 @@
+---
+
+# Match version used by kolla to ensure compatbility with dashboard
+node_exporter_version: 1.2.2
+
+# Network to use when prometheus scrapes node exporter
+node_exporter_net_name: "{{ internal_net_name }}"
+
+# Only listen on internal interface
+node_exporter_host: '{{ node_exporter_net_name | net_ip }}'
+
+# Port to listen on
+node_exporter_port: "9100"
+
+# Target that prometheus will scrape. Note we add an entry to etc hosts.
+node_exporter_target: "{{ inventory_hostname ~ ':' ~ node_exporter_port }}"
