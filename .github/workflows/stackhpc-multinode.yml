@@ -11,6 +11,13 @@ name: Multinode
         description: Multinode cluster name
         type: string
         required: true
+      runner_env:
+        description: Which cloud to run on
+        type: choice
+        default: SMS Lab
+        options:
+          - SMS Lab
+          - Leafcloud
       host_os:
         description: Host OS
         type: choice
@@ -95,8 +102,11 @@ jobs:
   multinode:
     name: Multinode
     needs: github_user_ssh_keys
-    uses: stackhpc/stackhpc-openstack-gh-workflows/.github/workflows/multinode.yml@1.8.1
+    uses: stackhpc/stackhpc-openstack-gh-workflows/.github/workflows/multinode.yml@1.10.0
+    permissions:
+      checks: write
     with:
+      runner_env: ${{ inputs.runner_env }}
       multinode_name: ${{ inputs.multinode_name }}
       os_distribution: ${{ inputs.host_os == 'rocky-10' && 'rocky' || 'ubuntu' }}
       os_release: ${{ inputs.host_os == 'rocky-10' && '10' || 'noble' }}
@@ -111,7 +121,9 @@ jobs:
       # NOTE(upgrade): Reference the PREVIOUS and CURRENT releases here.
       stackhpc_kayobe_config_previous_version: ${{ inputs.upgrade == 'major' && 'stackhpc/2025.1' || 'stackhpc/2026.1' }}
       terraform_kayobe_multinode_version: ${{ inputs.terraform_kayobe_multinode_version }}
-      terraform_kayobe_multinode_previous_version: ${{ inputs.upgrade == 'major' && 'stackhpc/2024.1' || 'main' }}
+      # NOTE(upgrade): Reference the tooling for the PREVIOUS release here.
+      # 2025.1 uses main, there is no 2025.1 branch for TKM
+      terraform_kayobe_multinode_previous_version: main
       multinode_controller_count: ${{ inputs.small_cluster && 1 || 3 }}
       multinode_compute_count: ${{ inputs.small_cluster && 1 || 3 }}
     secrets: inherit
