@@ -119,7 +119,9 @@ jobs:
       ssh_keys: ${{ needs.github_user_ssh_keys.outputs.ssh_keys }}
       stackhpc_kayobe_config_version: ${{ github.ref_name }}
       # NOTE(upgrade): Reference the PREVIOUS and CURRENT releases here.
-      stackhpc_kayobe_config_previous_version: ${{ inputs.upgrade == 'major' && 'stackhpc/2025.1' || 'stackhpc/2026.1' }}
+      # DO NOT MERGE: pointing at the VXLAN bridge backport branch instead of
+      # stackhpc/2025.1, to test the upgrade path before that backport merges.
+      stackhpc_kayobe_config_previous_version: ${{ inputs.upgrade == 'major' && 'backport-ci-multinode-vxlan-bridge-2025.1' || 'stackhpc/2026.1' }}
       terraform_kayobe_multinode_version: ${{ inputs.terraform_kayobe_multinode_version }}
       # NOTE(upgrade): Reference the tooling for the PREVIOUS release here.
       # 2025.1 uses main, there is no 2025.1 branch for TKM
