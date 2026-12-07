@@ -6,7 +6,7 @@ admin_oc_interface: "{{ ansible_facts.default_ipv4.interface }}"
 
 # Linux bridge containing the VXLAN mesh device. Open vSwitch reaches the mesh
 # through a veth pair from this bridge, so the host and Neutron both get frames.
-vxlan_mesh_interface: br-vxlan
+vxlan_mesh_interface: "{{ 'br-vxlan' if vxlan_mesh_bridged | bool else vxlan_interfaces[0].device }}"
 
 internal_interface: "{{ vxlan_mesh_interface }}.{{ internal_vlan }}"
 
