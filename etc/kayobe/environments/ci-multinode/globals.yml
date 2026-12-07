@@ -55,6 +55,15 @@ os_release: >-
           {{ (lookup('pipe', '. /etc/os-release && echo $VERSION_CODENAME') | trim) if os_distribution == 'ubuntu' else
              (lookup('pipe', '. /etc/os-release && echo $VERSION_ID') | trim | split('.') | first) if os_distribution == 'rocky' }}
 ###############################################################################
+# VXLAN mesh.
+
+# Put the VXLAN mesh behind a Linux bridge so the host and Open vSwitch both
+# see frames. stackhpc.vxlan only honours its bridge option on the
+# network-scripts and NetworkManager backends, and Ubuntu uses
+# systemd-networkd, so Ubuntu keeps the flat mesh instead.
+vxlan_mesh_bridged: "{{ os_distribution == 'rocky' }}"
+
+###############################################################################
 # Hashicorp vault, Barbican, and TLS configuration
 
 stackhpc_write_barbican_role_id_to_file: true
