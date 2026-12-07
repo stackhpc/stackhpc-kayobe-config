@@ -37,6 +37,11 @@ cinder_backend_ceph: "yes"
 # Nova Ceph configuration
 nova_backend_ceph: "yes"
 
+{% if not vxlan_mesh_bridged | bool %}
+neutron_bridge_name: "{{ vxlan_interfaces[0].device }}-ovs"
+neutron_external_interface: "{{ vxlan_interfaces[0].device }}"
+
+{% endif %}
 neutron_dns_domain: "{{ root_domain }}."
 
 # OpenSearch memory tuning
