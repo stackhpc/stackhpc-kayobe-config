@@ -250,6 +250,11 @@ Recommended rotating procedure
 
 3. Run rotate CA chain playbook
 
+   .. note::
+
+      This playbook requires the version of stackhpc.hashicorp ansible collection
+      to be 2.9.1 or higher.
+
    .. code-block:: bash
 
       kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/secret-store/secret-store-rotate-ca-chain.yml
@@ -347,6 +352,19 @@ Create the internal TLS certificates
    .. code-block:: bash
 
       ansible-vault encrypt --vault-password-file ~/vault.pass $KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/kolla/certificates/haproxy-internal.pem
+
+3. If ProxySQL certificates were generated as it was set to be enabled (``kolla_enable_proxysql: true``), encrypt proxysql-key.pem.
+
+   .. code-block:: bash
+
+      ansible-vault encrypt --vault-password-file ~/vault.pass $KAYOBE_CONFIG_PATH/kolla/certificates/proxysql-key.pem
+
+   Or if environments are being used
+
+   .. code-block:: bash
+
+      ansible-vault encrypt --vault-password-file ~/vault.pass $KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/kolla/certificates/proxysql-key.pem
+
 
 Create the backend TLS and RabbitMQ TLS certificates
 ----------------------------------------------------
