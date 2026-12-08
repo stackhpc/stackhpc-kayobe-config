@@ -57,6 +57,9 @@ stackhpc_overcloud_dib_env_vars_default:
   DIB_CONTAINERFILE_DOCKERFILE: "/opt/kayobe/src/stackhpc-image-elements/elements/rocky-container-stackhpc/containerfiles/{{ os_release }}-stackhpc"
   DIB_DRACUT_ENABLED_MODULES_DEFAULT_CONFIG: "{{ stackhpc_overcloud_dib_dracut_enabled_modules_default_config }}"
   DIB_RELEASE: "{{ overcloud_dib_os_release }}"
+  # Skip DIB base element packages (iscsi-initiator-utils), which conflict
+  # with the Kolla iscsid container.
+  DIB_SKIP_BASE_PACKAGE_INSTALL: "1"
   DIB_SUDOERS_FILENAME: "no-fqdn"
   # Avoid DNS queries during sudo commands, since we might not always have working DNS.
   DIB_SUDOERS_CONFIG: |

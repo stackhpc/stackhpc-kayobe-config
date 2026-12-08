@@ -1,0 +1,15 @@
+---
+fixes:
+  - |
+    Overcloud host images built with the StackHPC DIB recipe no longer include
+    ``iscsi-initiator-utils`` and ``iscsi-initiator-utils-iscsiuio``. These
+    packages were installed by the diskimage-builder ``base`` element and
+    conflict with the Kolla ``iscsid`` container. This is done by setting
+    ``DIB_SKIP_BASE_PACKAGE_INSTALL`` to ``1`` in
+    ``stackhpc_overcloud_dib_env_vars_default``.
+upgrade:
+  - |
+    Hosts deployed from older overcloud host images still have
+    ``iscsi-initiator-utils`` installed. If ``kolla_enable_iscsid`` is enabled
+    and hosts do not boot from iSCSI, remove the packages manually with
+    ``dnf remove iscsi-initiator-utils iscsi-initiator-utils-iscsiuio``.
