@@ -95,15 +95,25 @@ installation of docker, you may need to install it with:
 Building a Kayobe container
 ---------------------------
 
-Build a Kayobe automation image:
+From the kayobe-config repository root, initialise the kayobe-automation git
+submodule and clear old facts:
 
 .. code-block:: bash
 
-    git submodule init
-    git submodule update
-    # If running on Ubuntu, the fact cache can confuse Kayobe in the Rocky-based container
+    git submodule update --init
     mv etc/kayobe/facts{,-old}
-    sudo DOCKER_BUILDKIT=1 docker build --network host --build-arg BASE_IMAGE=rockylinux/rockylinux:9 --file .automation/docker/kayobe/Dockerfile --tag kayobe:latest .
+
+To build a Kayobe automation image for Rocky Linux 10:
+
+.. code-block:: bash
+
+    sudo DOCKER_BUILDKIT=1 docker build --network host --build-arg BASE_IMAGE=rockylinux/rockylinux:10 --build-arg USE_PYTHON_312=true --file .automation/docker/kayobe/Dockerfile --tag kayobe:latest .
+
+To build a Kayobe automation image for Ubuntu Noble:
+
+.. code-block:: bash
+
+    sudo DOCKER_BUILDKIT=1 docker build --network host --build-arg BASE_IMAGE=ubuntu:noble --build-arg USE_PYTHON_312=true --file .automation/docker/kayobe/Dockerfile --tag kayobe:latest .
 
 Configuration
 =============
