@@ -145,7 +145,7 @@ clean it as above. Set the ``ironic_provision_*`` variables (see
    kayobe playbook run $KAYOBE_CONFIG_PATH/environments/baremetal/ansible/download-host-image.yml
    kayobe playbook run $KAYOBE_CONFIG_PATH/environments/baremetal/ansible/provision-nova.yml --limit <host>
 
-Add ``-e create_flavor=true`` to create ``ironic_provision_flavor``.
+Run ``provision-nova.yml`` with ``-e create_flavor=true`` to create ``ironic_provision_flavor``.
 
 ``provision-nova.yml`` pre-creates a Neutron port, named after the host, on
 ``ironic_provision_network`` and boots the server with it, so the IP survives
