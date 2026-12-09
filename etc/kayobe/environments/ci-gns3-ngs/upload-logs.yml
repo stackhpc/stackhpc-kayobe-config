@@ -1,0 +1,23 @@
+
+---
+- hosts: all
+  vars:
+    logs_dir: "/tmp/logs"
+
+  tasks:
+    - name: Run get-kolla-logs.sh script
+      script: ./get-kolla-logs.sh
+      register: get_logs_result
+      failed_when: false
+
+    - name: Print get-kolla-logs output
+      debug:
+        msg: "{{ get_logs_result.stdout }}"
+
+    - name: Download Kolla logs to executor
+      synchronize:
+        src: "/tmp/logs/kolla"
+        dest: "{{ zuul.executor.log_root }}/{{ inventory_hostname }}/"
+        mode: pull
+        rsync_opts:
+          - "--quiet"
