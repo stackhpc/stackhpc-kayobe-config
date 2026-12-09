@@ -1,0 +1,76 @@
+---
+- name: Install OpenStack client
+  ansible.builtin.import_playbook: install-openstack-cli.yml
+
+- name: Ensure baremetal nodes have completed Redfish inspection
+  hosts: baremetal-redfish
+  gather_facts: false
+  max_fail_percentage: >-
+    {{ baremetal_compute_register_max_fail_percentage |
+       default(baremetal_compute_max_fail_percentage) |
+       default(kayobe_max_fail_percentage) |
+       default(100) }}
+  tags:
+    - baremetal
+
+  tasks:
+    - name: Show and check baremetal node
+      delegate_to: "{{ baremetal_controller }}"
+      vars:
+        # NOTE: Without this, the controller's ansible_host variable will not
+        # be respected when using delegate_to.
+        ansible_host: "{{ hostvars[baremetal_controller].ansible_host | default(baremetal_controller) }}"
+        redfish_inspect_timeout: 120
+      environment: "{{ openstack_auth_env }}"
+      block:
+        - name: Show baremetal node
+          ansible.builtin.import_tasks: tasks/show-node.yml
+
+        - name: Check BMC is up
+          ansible.builtin.import_tasks: tasks/check-bmc.yml
+
+        - name: Output when redfish inspection was done
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }} inspected at {{ kayobe_redfish_inspect_done }}."
+          when: kayobe_redfish_inspect_done is truthy
+
+        - name: Fail if not in manageable state
+          ansible.builtin.fail:
+            msg: >-
+              {{ inventory_hostname }} has the wrong provision_state: {{ provision_state }}
+              {{- ' (inspection still running, re-run once it finishes)' if provision_state == 'inspecting' else '' }}
+          when:
+            - provision_state not in ["manageable", "inspect failed"]
+            - kayobe_redfish_inspect_done is falsy
+
+        - name: If we failed inspect, move back to manageable
+          ansible.builtin.command:
+            cmd: "{{ baremetal_venv }}/bin/openstack baremetal node manage {{ inventory_hostname }} --wait 300"
+          changed_when: true
+          when:
+            - provision_state == "inspect failed"
+            - kayobe_redfish_inspect_done is falsy
+
+        - name: Move to redfish inspect interface
+          ansible.builtin.command:
+            cmd: |
+              {{ baremetal_venv }}/bin/openstack baremetal node set {{ inventory_hostname }} --inspect-interface redfish
+          register: node_set
+          changed_when: true
+          when:
+            - kayobe_redfish_inspect_done is falsy
+            - inspect_interface != "redfish"
+
+        - name: Wait for inspection
+          ansible.builtin.command:
+            cmd: |
+              {{ baremetal_venv }}/bin/openstack baremetal node inspect {{ inventory_hostname }} --wait {{ redfish_inspect_timeout }}
+          register: node_inspect
+          changed_when: true
+          when: kayobe_redfish_inspect_done is falsy
+
+        - name: Note when redfish inspection is done
+          ansible.builtin.import_tasks: tasks/set-marker.yml
+          vars:
+            marker: kayobe_redfish_inspect_done
+          when: kayobe_redfish_inspect_done is falsy
