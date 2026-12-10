@@ -34,6 +34,8 @@
         state: present
       become: true
       loop: "{{ vxlan_interfaces | selectattr('bridge', 'defined') | list }}"
-      when: item.bridge not in vxlan_nm_connections.stdout_lines
+      when:
+        - vxlan_mesh_bridged | bool
+        - item.bridge not in vxlan_nm_connections.stdout_lines
   roles:
     - role: stackhpc.vxlan
