@@ -138,7 +138,17 @@ Valkey Migration
    If the deployment uses Redis, it must be migrated to Valkey before starting
    the upgrade.
    Please follow the instructions provided in the 2025.1 release
-   `Valkey migration documentation <https://stackhpc-kayobe-config.readthedocs.io/en/stackhpc-2025.1/operations/rocky-10.html#valkey-migration>`__
+   `Valkey migration documentation <https://stackhpc-kayobe-config.readthedocs.io/en/stackhpc-2025.1/operations/rocky-10.html#valkey-migration>`__.
+
+OpenBao Migration
+-----------------
+
+.. warning::
+
+   If the deployment uses HashiCorp Vault, it must be migrated to OpenBao
+   before starting the upgrade.
+   Please follow the instructions provided in the 2025.1 release
+   `OpenBao migration documentation <https://stackhpc-kayobe-config.readthedocs.io/en/stackhpc-2025.1/configuration/openbao.html#hashicorp-vault-to-openbao-migration>`__.
 
 Preparation
 ===========
