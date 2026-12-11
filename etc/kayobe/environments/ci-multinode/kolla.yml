@@ -6,7 +6,9 @@ kolla_enable_cinder_backup: true
 kolla_enable_designate: true
 kolla_enable_magnum: true
 kolla_enable_neutron_provider_networks: true
-# Deploy Octavia only when a provider driver can actually work here.
+# Deploy Octavia only when a provider driver can actually work here. Ubuntu has
+# no amphora driver until stackhpc.vxlan can bridge the mesh on its
+# systemd-networkd backend, so Octavia is left out there on OVS entirely.
 kolla_enable_octavia: "{{ octavia_amphora_driver_enabled | bool or kolla_enable_ovn | bool }}"
 kolla_enable_prometheus_ceph_mgr_exporter: true
 kolla_enable_valkey: true

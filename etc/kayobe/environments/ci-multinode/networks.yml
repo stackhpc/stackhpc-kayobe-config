@@ -38,8 +38,7 @@ internal_net_name: internal
 # If external_net_name is defined, external_net_names will default to a list
 # containing one item, external_net_name.
 #external_net_names:
-external_net_names:
-  - vxlan_mesh
+external_net_names: "{{ ['vxlan_mesh'] if vxlan_mesh_bridged | bool else [] }}"
 
 # Name of the network used to expose the public OpenStack API endpoints.
 public_net_name: public
@@ -69,8 +68,8 @@ storage_mgmt_net_name: storage_mgmt
 # hosts
 #cleaning_net_name:
 
-# Name of the network used to manage octavia loadbalancers
-octavia_net_name: lb_mgmt
+# Name of the network used to manage octavia loadbalancers.
+octavia_net_name: "{{ 'lb_mgmt' if octavia_amphora_driver_enabled | bool else '' }}"
 
 ###############################################################################
 # Network definitions.

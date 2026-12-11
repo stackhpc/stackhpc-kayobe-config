@@ -14,11 +14,14 @@
     # is of the 'bridge' type, but Network Manager cannot attach the device
     # before the bridge exists. Kayobe creates the bridge later, so we will create it here
     # and have Kayobe overwrite it later as needed
+    # The role ignores its bridge option on the systemd-networkd backend that
+    # Ubuntu uses, so only bridged hosts need a bridge creating here.
     - name: Get existing NetworkManager connections
       ansible.builtin.command: nmcli -g NAME connection show
       become: true
       changed_when: false
       register: vxlan_nm_connections
+      when: vxlan_mesh_bridged | bool
 
     - name: Ensure a bridge exists for each VXLAN interface that needs one
       community.general.nmcli:
@@ -31,6 +34,8 @@
         state: present
       become: true
       loop: "{{ vxlan_interfaces | selectattr('bridge', 'defined') | list }}"
-      when: item.bridge not in vxlan_nm_connections.stdout_lines
+      when:
+        - vxlan_mesh_bridged | bool
+        - item.bridge not in vxlan_nm_connections.stdout_lines
   roles:
     - role: stackhpc.vxlan
