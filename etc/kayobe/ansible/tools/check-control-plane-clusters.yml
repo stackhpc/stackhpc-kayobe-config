@@ -1,0 +1,523 @@
+---
+# Check that the clustered control plane services are fully healthy, with
+# every host in the inventory present in each cluster. This is intended to be
+# run between controller migrations (e.g. Rocky Linux 9 to 10), to confirm
+# that it is safe to take down the next controller.
+#
+# The following clusters are checked:
+#   * OVN Northbound and Southbound DB raft clusters (if kolla_enable_ovn)
+#   * MariaDB Galera cluster (default shard only)
+#   * OpenSearch cluster (if kolla_enable_opensearch), including shard
+#     allocation to the replaced node
+#
+# All checks are run and a summary is printed at the end. The playbook fails
+# if any check failed.
+#
+# The playbook can be run as follows:
+# kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/tools/check-control-plane-clusters.yml
+#
+# After a controller has been replaced, pass its inventory hostname to also
+# check that OpenSearch has allocated a reasonable share of shards to it:
+# '-e cluster_health_replaced_host=<host>'
+#
+# A subset of services can be checked using '--tags ovn,mariadb,opensearch'.
+#
+# If the 'controllers' group does not align with the groups used to deploy
+# these services, this can be overridden by passing the following:
+# '-e ovn_db_group=some_other_group'
+# '-e mariadb_group=some_other_group'
+# '-e opensearch_group=some_other_group'
+#
+# The expected number of cluster members defaults to the number of hosts in
+# the group, and can be overridden with '-e cluster_health_expected_nodes=<n>'.
+
+- name: Check OVN NB and SB DB clusters
+  hosts: "{{ ovn_db_group | default('controllers') }}"
+  become: true
+  gather_facts: false
+  tags: ovn
+  vars:
+    cluster_health_container_engine: "{{ container_engine | default('docker') }}"
+    ovn_db_hosts: "{{ query('ansible.builtin.inventory_hostnames', ovn_db_group | default('controllers')) }}"
+    ovn_db_expected_nodes: "{{ cluster_health_expected_nodes | default(ovn_db_hosts | length) | int }}"
+    ovn_db_expected_ips: >-
+      {%- set ips = [] -%}
+      {%- for host in ovn_db_hosts -%}
+      {%- set _ = ips.append(internal_net_name | net_ip(inventory_hostname=host)) -%}
+      {%- endfor -%}
+      {{ ips }}
+    ovn_dbs:
+      - name: OVN_Northbound
+        container: ovn_nb_db
+        ctl: /var/run/ovn/ovnnb_db.ctl
+      - name: OVN_Southbound
+        container: ovn_sb_db
+        ctl: /var/run/ovn/ovnsb_db.ctl
+    ovn_status_regexes:
+      cluster_id: 'Cluster ID: (\S+)'
+      status: 'Status: (.+)'
+      role: 'Role: (\S+)'
+      leader: 'Leader: (\S+)'
+      uncommitted: 'Entries not yet committed: (\d+)'
+      unapplied: 'Entries not yet applied: (\d+)'
+      servers: '\(\w{4} at (?:tcp|ssl):\[?([0-9A-Fa-f.:]+?)\]?:\d+\)'
+  tasks:
+    - name: Check OVN NB and SB DB clusters
+      when: kolla_enable_ovn | bool
+      block:
+        - name: Initialise list of OVN failures
+          ansible.builtin.set_fact:
+            ovn_health_failures: []
+
+        - name: Inspect OVN containers
+          ansible.builtin.command: >-
+            {{ cluster_health_container_engine }} inspect
+            --format '{% raw %}{{ .State.Status }}{{ if .State.Health }} {{ .State.Health.Status }}{{ end }}{% endraw %}'
+            {{ item }}
+          loop:
+            - ovn_nb_db
+            - ovn_sb_db
+            - ovn_northd
+          register: ovn_containers
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Record OVN container failures
+          ansible.builtin.set_fact:
+            ovn_health_failures: >-
+              {{ ovn_health_failures +
+                 [inventory_hostname ~ ': container ' ~ item.item ~ ' is ' ~ (item.stdout or 'missing')] }}
+          loop: "{{ ovn_containers.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+          when: item.rc != 0 or item.stdout not in ['running', 'running healthy']
+
+        - name: Get OVN DB cluster status
+          ansible.builtin.command: >-
+            {{ cluster_health_container_engine }} exec {{ item.container }}
+            ovs-appctl -t {{ item.ctl }} cluster/status {{ item.name }}
+          loop: "{{ ovn_dbs }}"
+          loop_control:
+            label: "{{ item.name }}"
+          register: ovn_cluster_status
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Parse OVN DB cluster status
+          ansible.builtin.set_fact:
+            ovn_cluster_info: "{{ ovn_cluster_info | default({}) | combine({item.item.name: ovn_db_info}) }}"
+          vars:
+            ovn_db_info:
+              rc: "{{ item.rc }}"
+              stderr: "{{ item.stderr }}"
+              cluster_id: "{{ item.stdout | regex_findall(ovn_status_regexes.cluster_id) | first | default('') }}"
+              status: "{{ item.stdout | regex_findall(ovn_status_regexes.status) | first | default('unknown') }}"
+              role: "{{ item.stdout | regex_findall(ovn_status_regexes.role) | first | default('unknown') }}"
+              leader: "{{ item.stdout | regex_findall(ovn_status_regexes.leader) | first | default('unknown') }}"
+              uncommitted: "{{ item.stdout | regex_findall(ovn_status_regexes.uncommitted) | first | default(0) }}"
+              unapplied: "{{ item.stdout | regex_findall(ovn_status_regexes.unapplied) | first | default(0) }}"
+              servers: "{{ item.stdout | regex_findall(ovn_status_regexes.servers) }}"
+          loop: "{{ ovn_cluster_status.results }}"
+          loop_control:
+            label: "{{ item.item.name }}"
+
+        - name: Record OVN DB cluster status failures
+          ansible.builtin.set_fact:
+            ovn_health_failures: >-
+              {{ ovn_health_failures +
+                 [inventory_hostname ~ ': ' ~ item ~ ': cluster/status failed: ' ~ ovn_cluster_info[item].stderr] }}
+          loop: "{{ ovn_dbs | map(attribute='name') }}"
+          when: ovn_cluster_info[item].rc | int != 0
+
+        - name: Check OVN DB cluster membership
+          ansible.builtin.set_fact:
+            ovn_health_failures: "{{ ovn_health_failures + (ovn_db_failures | select | list) }}"
+          vars:
+            info: "{{ ovn_cluster_info[item] }}"
+            prefix: "{{ inventory_hostname }}: {{ item }}:"
+            ovn_db_failures:
+              - >-
+                {{ prefix ~ " status is '" ~ info.status ~ "', expected 'cluster member'"
+                   if info.status != 'cluster member' else '' }}
+              - "{{ prefix ~ ' leader is unknown' if info.leader == 'unknown' else '' }}"
+              - >-
+                {{ prefix ~ ' ' ~ info.uncommitted ~ ' entries not yet committed'
+                   if info.uncommitted | int > 0 else '' }}
+              - >-
+                {{ prefix ~ ' ' ~ info.unapplied ~ ' entries not yet applied'
+                   if info.unapplied | int > 0 else '' }}
+              - >-
+                {{ prefix ~ ' cluster has ' ~ info.servers | length ~ ' servers, expected ' ~ ovn_db_expected_nodes
+                   if info.servers | length != ovn_db_expected_nodes | int else '' }}
+              - >-
+                {{ prefix ~ ' unexpected servers in cluster (stale members?): ' ~ info.servers | difference(ovn_db_expected_ips) | join(', ')
+                   if info.servers | difference(ovn_db_expected_ips) else '' }}
+              - >-
+                {{ prefix ~ ' servers missing from cluster: ' ~ ovn_db_expected_ips | difference(info.servers) | join(', ')
+                   if ovn_db_expected_ips | difference(info.servers) else '' }}
+          loop: "{{ ovn_dbs | map(attribute='name') }}"
+          when: ovn_cluster_info[item].rc | int == 0
+
+        - name: Check OVN DB cluster leader and ID are consistent
+          ansible.builtin.set_fact:
+            ovn_health_failures: "{{ ovn_health_failures + (ovn_db_failures | select | list) }}"
+          vars:
+            ovn_db_roles: "{{ ansible_play_hosts | map('extract', hostvars, ['ovn_cluster_info', item, 'role']) | list }}"
+            ovn_db_cluster_ids: "{{ ansible_play_hosts | map('extract', hostvars, ['ovn_cluster_info', item, 'cluster_id']) | select | unique | list }}"
+            ovn_db_failures:
+              - >-
+                {{ item ~ ': ' ~ ovn_db_roles | select('eq', 'leader') | list | length ~ ' leaders found, expected 1'
+                   if ovn_db_roles | select('eq', 'leader') | list | length != 1 else '' }}
+              - >-
+                {{ item ~ ': hosts report different cluster IDs: ' ~ ovn_db_cluster_ids | join(', ')
+                   if ovn_db_cluster_ids | length > 1 else '' }}
+          loop: "{{ ovn_dbs | map(attribute='name') }}"
+          when: inventory_hostname == ansible_play_hosts[0]
+
+- name: Check MariaDB Galera cluster
+  hosts: "{{ mariadb_group | default('controllers') }}"
+  become: true
+  gather_facts: false
+  tags: mariadb
+  vars:
+    cluster_health_container_engine: "{{ container_engine | default('docker') }}"
+    mariadb_hosts: "{{ query('ansible.builtin.inventory_hostnames', mariadb_group | default('controllers')) }}"
+    mariadb_expected_nodes: "{{ cluster_health_expected_nodes | default(mariadb_hosts | length) | int }}"
+    mariadb_expected_ips: >-
+      {%- set ips = [] -%}
+      {%- for host in mariadb_hosts -%}
+      {%- set _ = ips.append(internal_net_name | net_ip(inventory_hostname=host)) -%}
+      {%- endfor -%}
+      {{ ips }}
+    mariadb_port_regex: ':\d+$'
+  tasks:
+    - name: Initialise list of MariaDB failures
+      ansible.builtin.set_fact:
+        mariadb_health_failures: []
+
+    - name: Include Kolla Ansible passwords
+      ansible.builtin.include_vars:
+        file: "{{ kayobe_env_config_path }}/kolla/passwords.yml"
+        name: kolla_passwords
+      no_log: true
+
+    - name: Inspect MariaDB container
+      ansible.builtin.command: >-
+        {{ cluster_health_container_engine }} inspect
+        --format '{% raw %}{{ .State.Status }}{{ if .State.Health }} {{ .State.Health.Status }}{{ end }}{% endraw %}'
+        mariadb
+      register: mariadb_container
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Record MariaDB container failure
+      ansible.builtin.set_fact:
+        mariadb_health_failures: >-
+          {{ mariadb_health_failures +
+             [inventory_hostname ~ ': container mariadb is ' ~ (mariadb_container.stdout or 'missing')] }}
+      when: mariadb_container.rc != 0 or mariadb_container.stdout not in ['running', 'running healthy']
+
+    - name: Get Galera status
+      ansible.builtin.command: >-
+        {{ cluster_health_container_engine }} exec -e MYSQL_PWD mariadb
+        mysql -u root -h {{ internal_net_name | net_ip }} -P {{ cluster_health_mariadb_port | default(3306) }} -N -B
+        -e "SHOW GLOBAL STATUS WHERE Variable_name IN ('wsrep_cluster_size', 'wsrep_cluster_status',
+        'wsrep_cluster_state_uuid', 'wsrep_local_state_comment', 'wsrep_ready', 'wsrep_connected',
+        'wsrep_incoming_addresses')"
+      environment:
+        MYSQL_PWD: "{{ kolla_passwords.database_password }}"
+      register: mariadb_galera_status
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Record Galera status failure
+      ansible.builtin.set_fact:
+        mariadb_health_failures: >-
+          {{ mariadb_health_failures +
+             [inventory_hostname ~ ': failed to query Galera status: ' ~ mariadb_galera_status.stderr] }}
+      when: mariadb_galera_status.rc != 0
+
+    - name: Parse Galera status
+      ansible.builtin.set_fact:
+        mariadb_galera_info: "{{ dict(mariadb_galera_status.stdout_lines | map('split', '\t')) }}"
+      when: mariadb_galera_status.rc == 0
+
+    - name: Check Galera cluster membership
+      ansible.builtin.set_fact:
+        mariadb_health_failures: "{{ mariadb_health_failures + (mariadb_failures | select | list) }}"
+      vars:
+        info: "{{ mariadb_galera_info }}"
+        incoming_ips: >-
+          {{ info.wsrep_incoming_addresses | default('') | split(',') | select
+             | map('regex_replace', mariadb_port_regex, '') | map('trim', '[]') | list }}
+        mariadb_failures:
+          - >-
+            {{ inventory_hostname ~ ': wsrep_cluster_size is ' ~ info.wsrep_cluster_size | default('unknown') ~ ', expected ' ~ mariadb_expected_nodes
+               if info.wsrep_cluster_size | default(0) | int != mariadb_expected_nodes | int else '' }}
+          - >-
+            {{ inventory_hostname ~ ': wsrep_cluster_status is ' ~ info.wsrep_cluster_status | default('unknown') ~ ', expected Primary'
+               if info.wsrep_cluster_status | default('') != 'Primary' else '' }}
+          - >-
+            {{ inventory_hostname ~ ': wsrep_local_state_comment is ' ~ info.wsrep_local_state_comment | default('unknown') ~ ', expected Synced'
+               if info.wsrep_local_state_comment | default('') != 'Synced' else '' }}
+          - >-
+            {{ inventory_hostname ~ ': wsrep_ready is ' ~ info.wsrep_ready | default('unknown') ~ ', expected ON'
+               if info.wsrep_ready | default('') != 'ON' else '' }}
+          - >-
+            {{ inventory_hostname ~ ': wsrep_connected is ' ~ info.wsrep_connected | default('unknown') ~ ', expected ON'
+               if info.wsrep_connected | default('') != 'ON' else '' }}
+          - >-
+            {{ inventory_hostname ~ ': hosts missing from wsrep_incoming_addresses: ' ~ mariadb_expected_ips | difference(incoming_ips) | join(', ')
+               if mariadb_expected_ips | difference(incoming_ips) else '' }}
+      when: mariadb_galera_status.rc == 0
+
+    - name: Check Galera cluster state UUID is consistent
+      ansible.builtin.set_fact:
+        mariadb_health_failures: >-
+          {{ mariadb_health_failures +
+             ['hosts report different wsrep_cluster_state_uuid values: ' ~ state_uuids | join(', ')] }}
+      vars:
+        state_uuids: >-
+          {{ ansible_play_hosts | map('extract', hostvars, 'mariadb_galera_info') | select('defined')
+             | map(attribute='wsrep_cluster_state_uuid') | unique | list }}
+      when:
+        - inventory_hostname == ansible_play_hosts[0]
+        - state_uuids | length > 1
+
+- name: Check OpenSearch cluster
+  hosts: "{{ opensearch_group | default('controllers') }}"
+  become: true
+  gather_facts: false
+  tags: opensearch
+  vars:
+    cluster_health_container_engine: "{{ container_engine | default('docker') }}"
+    opensearch_hosts: "{{ query('ansible.builtin.inventory_hostnames', opensearch_group | default('controllers')) }}"
+    opensearch_expected_nodes: "{{ cluster_health_expected_nodes | default(opensearch_hosts | length) | int }}"
+    opensearch_expected_ips: >-
+      {%- set ips = [] -%}
+      {%- for host in opensearch_hosts -%}
+      {%- set _ = ips.append(internal_net_name | net_ip(inventory_hostname=host)) -%}
+      {%- endfor -%}
+      {{ ips }}
+    opensearch_api_ip: "{{ internal_net_name | net_ip }}"
+    opensearch_replaced_ip: "{{ internal_net_name | net_ip(inventory_hostname=cluster_health_replaced_host | default(inventory_hostname)) }}"
+    opensearch_url: >-
+      {{ cluster_health_opensearch_scheme | default('http') }}://{{
+         ('[' ~ opensearch_api_ip ~ ']') if ':' in opensearch_api_ip else opensearch_api_ip }}:{{
+         cluster_health_opensearch_port | default(9200) }}
+    # A replaced node must hold at least this fraction of the average number
+    # of shards per node.
+    opensearch_min_shard_ratio: "{{ cluster_health_opensearch_min_shard_ratio | default(0.5) }}"
+  tasks:
+    - name: Check OpenSearch cluster
+      when: kolla_enable_opensearch | bool
+      block:
+        - name: Initialise list of OpenSearch failures
+          ansible.builtin.set_fact:
+            opensearch_health_failures: []
+
+        - name: Inspect OpenSearch container
+          ansible.builtin.command: >-
+            {{ cluster_health_container_engine }} inspect
+            --format '{% raw %}{{ .State.Status }}{{ if .State.Health }} {{ .State.Health.Status }}{{ end }}{% endraw %}'
+            opensearch
+          register: opensearch_container
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Record OpenSearch container failure
+          ansible.builtin.set_fact:
+            opensearch_health_failures: >-
+              {{ opensearch_health_failures +
+                 [inventory_hostname ~ ': container opensearch is ' ~ (opensearch_container.stdout or 'missing')] }}
+          when: opensearch_container.rc != 0 or opensearch_container.stdout not in ['running', 'running healthy']
+
+        - name: Get OpenSearch cluster health from each node
+          ansible.builtin.uri:
+            url: "{{ opensearch_url }}/_cluster/health"
+          register: opensearch_health
+          failed_when: false
+          check_mode: false
+
+        - name: Check OpenSearch cluster health from each node
+          ansible.builtin.set_fact:
+            opensearch_health_failures: "{{ opensearch_health_failures + (opensearch_failures | select | list) }}"
+          vars:
+            opensearch_failures:
+              - >-
+                {{ inventory_hostname ~ ': failed to query ' ~ opensearch_url ~ ': ' ~ opensearch_health.msg | default('')
+                   if opensearch_health.status | default(-1) != 200 else '' }}
+              - >-
+                {{ inventory_hostname ~ ': node sees ' ~ opensearch_health.json.number_of_nodes ~ ' nodes, expected ' ~ opensearch_expected_nodes
+                   if opensearch_health.status | default(-1) == 200
+                   and opensearch_health.json.number_of_nodes | int != opensearch_expected_nodes | int else '' }}
+
+        - name: Select a responsive OpenSearch node for cluster-wide checks
+          ansible.builtin.set_fact:
+            opensearch_query_host: >-
+              {%- set responsive = [] -%}
+              {%- for host in ansible_play_hosts -%}
+              {%- if hostvars[host].opensearch_health.status | default(-1) == 200 -%}
+              {%- set _ = responsive.append(host) -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {{ responsive | first | default('') }}
+
+        - name: Record lack of responsive OpenSearch nodes
+          ansible.builtin.set_fact:
+            opensearch_health_failures: "{{ opensearch_health_failures + ['no OpenSearch node responded'] }}"
+          when:
+            - inventory_hostname == ansible_play_hosts[0]
+            - not opensearch_query_host
+
+        - name: Get OpenSearch cluster state
+          ansible.builtin.uri:
+            url: "{{ opensearch_url }}/{{ item.path }}"
+          loop:
+            - name: settings
+              path: _cluster/settings?flat_settings=true
+            - name: nodes
+              path: _cat/nodes?format=json&h=name,ip
+            - name: allocation
+              path: _cat/allocation?format=json&h=node,ip,shards
+            - name: recovery
+              path: _cat/recovery?format=json&active_only=true
+          loop_control:
+            label: "{{ item.name }}"
+          register: opensearch_cluster_state
+          failed_when: false
+          check_mode: false
+          when: inventory_hostname == opensearch_query_host
+
+        - name: Record OpenSearch cluster state query failures
+          ansible.builtin.set_fact:
+            opensearch_health_failures: >-
+              {{ opensearch_health_failures +
+                 [inventory_hostname ~ ': failed to query ' ~ item.url | default(item.item.path) ~ ': ' ~ item.msg | default('')] }}
+          loop: "{{ opensearch_cluster_state.results }}"
+          loop_control:
+            label: "{{ item.item.name }}"
+          when:
+            - inventory_hostname == opensearch_query_host
+            - item.status | default(-1) != 200
+
+        - name: Check OpenSearch cluster state
+          ansible.builtin.set_fact:
+            opensearch_health_failures: "{{ opensearch_health_failures + (opensearch_failures | select | list) }}"
+          vars:
+            health: "{{ opensearch_health.json }}"
+            state: "{{ dict(opensearch_cluster_state.results | map(attribute='item.name') | zip(opensearch_cluster_state.results | map(attribute='json'))) }}"
+            allocation_enable: >-
+              {{ [state.settings.transient['cluster.routing.allocation.enable'] | default('all'),
+                  state.settings.persistent['cluster.routing.allocation.enable'] | default('all')] }}
+            node_ips: "{{ state.nodes | map(attribute='ip') | list }}"
+            node_shards: >-
+              {%- set shards = {} -%}
+              {%- for row in state.allocation if row.ip in opensearch_expected_ips -%}
+              {%- set _ = shards.update({row.ip: row.shards | int}) -%}
+              {%- endfor -%}
+              {{ shards }}
+            average_shards: "{{ (node_shards.values() | sum) / (opensearch_expected_nodes | int) }}"
+            opensearch_failures:
+              - "{{ 'cluster status is ' ~ health.status ~ ', expected green' if health.status != 'green' else '' }}"
+              - >-
+                {{ 'cluster has ' ~ health.number_of_data_nodes ~ ' data nodes, expected ' ~ opensearch_expected_nodes
+                   if health.number_of_data_nodes | int != opensearch_expected_nodes | int else '' }}
+              - "{{ health.relocating_shards ~ ' shards relocating' if health.relocating_shards | int > 0 else '' }}"
+              - "{{ health.initializing_shards ~ ' shards initializing' if health.initializing_shards | int > 0 else '' }}"
+              - "{{ health.unassigned_shards ~ ' shards unassigned' if health.unassigned_shards | int > 0 else '' }}"
+              - >-
+                {{ health.delayed_unassigned_shards ~ ' shards with delayed allocation'
+                   if health.delayed_unassigned_shards | int > 0 else '' }}
+              - >-
+                {{ 'nodes missing from cluster: ' ~ opensearch_expected_ips | difference(node_ips) | join(', ')
+                   if opensearch_expected_ips | difference(node_ips) else '' }}
+              - >-
+                {{ 'unexpected nodes in cluster: ' ~ node_ips | difference(opensearch_expected_ips) | join(', ')
+                   if node_ips | difference(opensearch_expected_ips) else '' }}
+              - >-
+                {{ 'shard allocation is restricted (cluster.routing.allocation.enable: ' ~ allocation_enable | join('/') ~ ')'
+                   if allocation_enable | intersect(['none', 'primaries', 'new_primaries']) else '' }}
+              - "{{ state.recovery | length ~ ' shard recoveries in progress' if state.recovery | length > 0 else '' }}"
+              - >-
+                {{ 'nodes holding no shards: ' ~ opensearch_expected_ips | reject('in', node_shards | dict2items | selectattr('value', 'gt', 0) | map(attribute='key') | list) | join(', ')
+                   if opensearch_expected_ips | reject('in', node_shards | dict2items | selectattr('value', 'gt', 0) | map(attribute='key') | list) | list else '' }}
+              - >-
+                {{ cluster_health_replaced_host | default('') ~ ' (' ~ opensearch_replaced_ip ~ ') holds ' ~ node_shards[opensearch_replaced_ip] | default(0) ~ ' shards, expected at least '
+                   ~ (average_shards | float * opensearch_min_shard_ratio | float) | round(1) ~ ' (' ~ opensearch_min_shard_ratio ~ ' x average of ' ~ average_shards | float | round(1) ~ ')'
+                   if cluster_health_replaced_host is defined and node_shards[opensearch_replaced_ip] | default(0) < average_shards | float * opensearch_min_shard_ratio | float else '' }}
+          when:
+            - inventory_hostname == opensearch_query_host
+            - opensearch_cluster_state.results | rejectattr('status', 'defined') | list | length == 0
+            - opensearch_cluster_state.results | rejectattr('status', 'eq', 200) | list | length == 0
+
+- name: Summarise control plane cluster health
+  hosts: localhost
+  gather_facts: false
+  tags: always
+  vars:
+    cluster_health_services:
+      - name: OVN
+        tag: ovn
+        enable_var: kolla_enable_ovn
+        fact: ovn_health_failures
+        hosts: "{{ query('ansible.builtin.inventory_hostnames', ovn_db_group | default('controllers')) }}"
+      - name: MariaDB
+        tag: mariadb
+        enable_var: ''
+        fact: mariadb_health_failures
+        hosts: "{{ query('ansible.builtin.inventory_hostnames', mariadb_group | default('controllers')) }}"
+      - name: OpenSearch
+        tag: opensearch
+        enable_var: kolla_enable_opensearch
+        fact: opensearch_health_failures
+        hosts: "{{ query('ansible.builtin.inventory_hostnames', opensearch_group | default('controllers')) }}"
+  # Service enablement flags are read from the service hosts, since they may
+  # not apply to localhost.
+  tasks:
+    - name: Collect cluster health results
+      ansible.builtin.set_fact:
+        cluster_health_report: >-
+          {%- set report = [] -%}
+          {%- for svc in cluster_health_services -%}
+          {%- set selected = ('all' in ansible_run_tags or svc.tag in ansible_run_tags) and svc.tag not in ansible_skip_tags -%}
+          {%- set enabled = not svc.enable_var or hostvars[svc.hosts | first][svc.enable_var] | default(false) | bool -%}
+          {%- if not (enabled and selected) -%}
+          {%- set _ = report.append({'service': svc.name, 'result': 'SKIPPED', 'messages': []}) -%}
+          {%- else -%}
+          {%- set messages = [] -%}
+          {%- for host in svc.hosts -%}
+          {%- if hostvars[host][svc.fact] is defined -%}
+          {%- set _ = messages.extend(hostvars[host][svc.fact]) -%}
+          {%- else -%}
+          {%- set _ = messages.append(host ~ ': not checked (unreachable or excluded by --limit)') -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {%- set _ = report.append({'service': svc.name, 'result': 'FAIL' if messages else 'PASS', 'messages': messages}) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ report }}
+
+    - name: Display cluster health summary
+      ansible.builtin.debug:
+        msg: >-
+          {%- set lines = [] -%}
+          {%- for svc in cluster_health_report -%}
+          {%- set _ = lines.append(svc.service ~ ': ' ~ svc.result) -%}
+          {%- for message in svc.messages -%}
+          {%- set _ = lines.append('  - ' ~ message) -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {{ lines }}
+
+    - name: Fail if any cluster is unhealthy
+      ansible.builtin.fail:
+        msg: >-
+          Unhealthy clusters: {{ cluster_health_report | selectattr('result', 'eq', 'FAIL') | map(attribute='service') | join(', ') }}.
+          Do not take down another controller until these are resolved.
+      when: cluster_health_report | selectattr('result', 'eq', 'FAIL') | list | length > 0

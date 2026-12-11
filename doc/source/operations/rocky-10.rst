@@ -194,6 +194,16 @@ Controllers should be migrated one-by-one, ideally migrating the controller with
 
 Full procedure for one host
 ---------------------------
+#. Check that the clustered control plane services (OVN NB/SB, MariaDB and
+   OpenSearch) are healthy, with all controllers present in each cluster:
+
+   .. code-block:: console
+
+        kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/tools/check-control-plane-clusters.yml
+
+   Do not proceed if any cluster is reported as unhealthy, as taking down
+   another controller may cause a loss of quorum.
+
 #. `Back up your database <https://docs.openstack.org/kayobe/2025.1/administration/overcloud.html#performing-database-backups>`__
 
    #. Ensure the backup is moved off the controller that is to be migrated, before it is deprovisioned.
@@ -308,6 +318,23 @@ Full procedure for one host
    .. code-block:: console
 
          kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/secret-store/fix-openbao-overcloud.yml
+
+#. Check that the migrated controller has rejoined all clustered services, and
+   that OpenSearch has allocated shards to it. This must pass before moving on
+   to the next controller:
+
+   .. code-block:: console
+
+        kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/tools/check-control-plane-clusters.yml -e cluster_health_replaced_host=<host>
+
+   If OpenSearch is still recovering shards, wait and re-run the check. If
+   shard allocation is reported as restricted, re-enable it from any
+   controller:
+
+   .. code-block:: console
+
+        curl -X PUT http://<controller-ip>:9200/_cluster/settings -H 'Content-Type: application/json' \
+          -d '{"transient": {"cluster.routing.allocation.enable": null}, "persistent": {"cluster.routing.allocation.enable": null}}'
 
 Compute
 =======
