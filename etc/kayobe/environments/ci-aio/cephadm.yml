@@ -1,0 +1,50 @@
+---
+# Cephadm deployment configuration.
+
+# Upgrade the host cephadm package so it does not error out on a mismatch.
+cephadm_package_update: true
+
+# No Tentacle cephadm is published for Ubuntu noble, so keep Ceph on Squid there for now.
+cephadm_ceph_release: "{{ 'squid' if os_distribution == 'ubuntu' else 'tentacle' }}"
+# Squid 19.2.6 and Tentacle 20.2.4 added CephX aes256k credentials, which the
+# Noble kernel cannot load, so pin Ubuntu to the last release without them.
+cephadm_image_tag: "{{ 'v19.2.5' if os_distribution == 'ubuntu' else 'v20.2.5' }}"
+
+# Claim the blank volume attached by terraform. Skips partitioned
+# boot volume which is the other one on aio
+cephadm_osd_spec:
+  service_type: osd
+  service_id: osd_spec_default
+  placement:
+    host_pattern: "*"
+  data_devices:
+    all: true
+
+cephadm_commands_pre_extra:
+  - "config set global osd_pool_default_size 1"
+  - "config set global osd_pool_default_min_size 1"
+  # The 4GiB default is too much for a single node test cluster.
+  - "config set osd osd_memory_target 1073741824"
+
+cephadm_ec_profiles: []
+cephadm_crush_rules: []
+
+cephadm_pools:
+  - name: volumes
+    application: rbd
+    state: present
+
+cephadm_keys:
+  - name: client.cinder
+    caps:
+      mon: "profile rbd"
+      osd: "profile rbd pool=volumes"
+      mgr: "profile rbd pool=volumes"
+    state: present
+
+kolla_ceph_glance_required: false
+
+# Need for images from quay.io Fails if None or missing
+cephadm_registry_url: ""
+cephadm_registry_username: ""
+cephadm_registry_password: ""
