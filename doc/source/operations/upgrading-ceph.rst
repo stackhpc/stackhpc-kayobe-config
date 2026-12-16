@@ -12,33 +12,33 @@ and container image tag. The default release series is currently |ceph_series|.
 Known issues
 ============
 
-Slow ceph-volume activate
--------------------------
+Unnecessary OSD restarts on reconfig
+------------------------------------
 
-A large slowdown of ``ceph-volume activate`` has been reported on version
-19.2.3 (`bug 73107 <https://tracker.ceph.com/issues/73107>`__).
+In Ceph versions 19.2.6, 19.2.7, 20.2.4 and 20.2.5, a `cephadm bug
+<https://tracker.ceph.com/issues/80440>`__ causes OSDs to be restarted whenever
+they are reconfigured, in order to rotate their key. See the `Clyso knowledge
+base
+<https://docs.clyso.com/docs/kb/known-bugs/tentacle/#cephadm-osd-key-rotation-bug-causes-unnecessary-osd-restarts>`__
+for details.
 
-On Reef, a host with 15 OSDs was measured taking around 10 seconds to activate
-all OSDs while exiting maintenance mode. On Squid 19.2.3, a host with 22 OSDs
-was measured taking 2 minutes to activate all OSDs.
+This can be triggered by:
 
-This bug is resolved in 19.2.4.
+* Running ``ceph orch daemon reconfig osd.<id>``.
+* Adding or removing a monitor, which causes cephadm to reconfigure OSDs with
+  the new monmap.
+* A manager failover.
 
-Elastic Shared Blob crash
--------------------------
+On an active cluster, multiple OSDs may restart at the same time, which can
+cause placement groups to become inactive. Affected OSDs can be identified by
+log messages such as ``Stopping osd.<id> to update osd_key bluestore label``
+and ``Rotating osd.<id> key with ceph-bluestore-tool`` in the output of ``ceph
+-W cephadm`` or in ``cephadm.log`` on the host.
 
-In Ceph Squid versions prior to 19.2.4, there is a `known bug causing OSDs
-created on Squid to crash <https://tracker.ceph.com/issues/70390>`__. To avoid
-it, `disable the Elastic Shared Blob feature
-<https://docs.clyso.com/blog/#squid-deployed-osds-are-crashing>`__ before any
-OSDs are created or replaced:
-
-.. code-block:: bash
-
-   ceph config set osd bluestore_elastic_shared_blobs 0
-
-This needs to be done after the upgrade is complete as the option is not
-available on Reef.
+The fix is merged upstream (`PR 71640
+<https://github.com/ceph/ceph/pull/71640>`__) but is not yet included in a
+Squid or Tentacle release. Until then, perform upgrades and operations that
+may trigger OSD reconfiguration within a maintenance window.
 
 Prerequisites
 =============
