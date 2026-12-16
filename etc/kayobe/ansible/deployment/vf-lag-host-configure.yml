@@ -2,7 +2,7 @@
 # Setup of VF-LAG systemd configuration.
 # This playbook should execute after kayobe overcloud host configure has completed.
 
-- name: Enable SR-IOV
+- name: Prepare hosts for VF-LAG support
   hosts: vflag
   tags:
     - vflag
@@ -12,6 +12,15 @@
         kayobe_needs_reboot: true
       listen: reboot
   tasks:
+    - name: Check if VF-LAG vars are defined
+      ansible.builtin.fail:
+        msg: "vflag_pfs and vflag_numvfs should be defined before running this script"
+      when:
+        - vflag_pfs is not defined
+        - vflag_numvfs is not defined
+        - vflag_pfs | length < 0
+        - vflag_numvfs > 0
+
     # NOTE: define sriov_devices in group_vars
     - name: Include SRIOV role
       ansible.builtin.include_role:
@@ -21,19 +30,6 @@
       when:
         - sriov_devices is defined
         - sriov_devices | length > 0
-
-- name: Prepare hosts for VF-LAG support
-  hosts: vflag
-  tags:
-    - vflag
-  tasks:
-    - name: Check if VF-LAG vars are defined
-      ansible.builtin.fail:
-        msg: "vflag_pfs and vflag_numvfs should be defined before running this script"
-      when:
-        - vflag_pfs is not defined
-        - vflag_numvfs is not defined
-        - vflag_pfs | length <= 0
 
     # TC offload requires kernel-modules-extra (act_ct module)
     - name: Ensure kernel-modules-extra is installed
@@ -138,7 +134,13 @@
             src: "/etc/systemd/system/mlnx-vflag-early.service"
             state: "link"
 
-  handlers:
-    - name: Reboot and wait
-      ansible.builtin.set_fact:
-        kayobe_needs_reboot: true
+- name: Reboot when required
+  hosts: vflag
+  tags:
+    - reboot
+  tasks:
+    - name: Reboot
+      ansible.builtin.reboot:
+        reboot_timeout: 3600
+      become: true
+      when: kayobe_needs_reboot | default(false) | bool

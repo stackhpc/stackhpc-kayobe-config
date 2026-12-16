@@ -29,12 +29,12 @@ function sriov_vf_bind
     for i in $(readlink virtfn*)
     do
 	logger -t mlnx-vflag-final "Binding $(basename $i)"
+        if ! echo $vf > /sys/bus/pci/drivers/mlx5_core/bind; then
+        exit -1
+        fi
 	echo $(basename $i) > /sys/bus/pci/drivers/mlx5_core/bind
     done
 }
-
-# The network devices on which we create VFs.
-SRIOV_PFS=${SRIOV_PFS:-"enp65s0f0np0 enp65s0f1np1"}
 
 for PF in $SRIOV_PFS
 do

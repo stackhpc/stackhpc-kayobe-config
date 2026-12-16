@@ -103,8 +103,8 @@ playbook:
 
     kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/tools/install-doca.yml
 
-Host configuration
-------------------
+VF-LAG
+------
 
 Ensure DOCA hosts are a member of the ``vflag`` group, this will be needed to ensure VF-LAG
 and DOCA configuration is applied on DOCA hosts.
