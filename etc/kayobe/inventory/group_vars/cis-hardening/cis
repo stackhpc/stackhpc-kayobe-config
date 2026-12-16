@@ -114,39 +114,7 @@ ubtu24cis_rule_2_3_3_2: false
 ubtu24cis_rule_2_3_3_3: false
 
 # Add stack and kolla to allowed ssh users
-ubtu24cis_sshd:
-  log_level: "INFO"
-  max_auth_tries: 4
-  ciphers:
-      - chacha20-poly1305@openssh.com
-      - aes256-gcm@openssh.com
-      - aes128-gcm@openssh.com
-      - aes256-ctr
-      - aes192-ctr
-      - aes128-ctr
-  macs:
-      - hmac-sha2-512-etm@openssh.com
-      - hmac-sha2-256-etm@openssh.com
-      - hmac-sha2-512
-      - hmac-sha2-256
-  kex_algorithms:
-      - curve25519-sha256
-      - curve25519-sha256@libssh.org
-      - diffie-hellman-group14-sha256
-      - diffie-hellman-group16-sha512
-      - diffie-hellman-group18-sha512
-      - ecdh-sha2-nistp521
-      - ecdh-sha2-nistp384
-      - ecdh-sha2-nistp256
-      - diffie-hellman-group-exchange-sha256
-  client_alive_interval: 300
-  client_alive_count_max: 3
-  login_grace_time: 60
-  max_sessions: 8
-  allow_users: "kolla stack ubuntu"
-  allow_groups: "kolla stack ubuntu"
-  deny_users: ""
-  deny_groups: ""
+ubtu24cis_sshd_allow_users: "ubuntu kolla stack"
 
 # Stop the CIS benchmark scanning all files on every filesystem since this
 # takes a long time. Related to the changing permissions block below. This
@@ -175,7 +143,6 @@ ubtu24cis_max_log_file_size: 1024
 # ubtu24cis_bootloader_password_hash
 ubtu24cis_rule_1_4_1: false
 ubtu24cis_rule_1_4_3: false
-
 
 # Disable minimum days between password changes
 ubtu24cis_rule_5_4_1_1: false
