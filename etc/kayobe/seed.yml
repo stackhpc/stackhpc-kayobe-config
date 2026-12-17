@@ -164,12 +164,12 @@ seed_redfish_exporter_container:
     volumes: "/opt/kayobe/containers/redfish_exporter/redfish_exporter.yml:/redfish_exporter.yml:ro"
     restart_policy: unless-stopped
 
-# container running Node Exporter, 
+# Container running Node Exporter, 
 # to scrape metrics for the seed
 seed_node_exporter_container_enabled: true
 
 seed_node_exporter_target:
-  target: "{{ admin_oc_net_name | net_ip(groups['seed'][0]) }}:9100"
+  target: "{{ provision_oc_net_name | net_ip(groups['seed'][0]) }}:9100"
   labels:
     instance: "{{ groups['seed'][0] }}"
 
@@ -181,7 +181,7 @@ seed_node_exporter_container:
       --path.procfs /host/proc
       --path.sysfs /host/sys
       --path.rootfs /host
-      --web.listen-address {{ admin_oc_net_name | net_ip }}:9100
+      --web.listen-address {{ provision_oc_net_name | net_ip }}:9100
       {% if prometheus_node_exporter_cmdline_extras | default('') %}
       {{ prometheus_node_exporter_cmdline_extras }}
       {% endif %}
