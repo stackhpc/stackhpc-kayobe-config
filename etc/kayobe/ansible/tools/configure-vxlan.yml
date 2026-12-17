@@ -16,7 +16,7 @@
       become: true
       changed_when: false
       register: vxlan_nm_connections
-      when: vxlan_mesh_bridged | bool
+      when: vxlan_mesh_bridged | default(false) | bool
 
     - name: Ensure a bridge exists for each VXLAN interface that needs one
       community.general.nmcli:
@@ -30,7 +30,7 @@
       become: true
       loop: "{{ vxlan_interfaces | selectattr('bridge', 'defined') | list }}"
       when:
-        - vxlan_mesh_bridged | bool
+        - vxlan_mesh_bridged | default(false) | bool
         - item.bridge not in vxlan_nm_connections.stdout_lines
   roles:
     - role: stackhpc.vxlan

@@ -26,6 +26,18 @@ The ``ci-multinode`` environment is set up this way: the VXLAN mesh device sits
 inside a Linux bridge, and Open vSwitch attaches to the same bridge through a
 veth pair.
 
+Known limitations
+=================
+
+The amphora driver does not work on Ubuntu currently in ci-multinode
+
+Ubuntu uses systemd-networkd, whose templates do not support the
+``bridge`` option as used with NetworkManager for Rocky.
+
+The ``ci-multinode`` environment keeps Ubuntu on the original network without
+the bridge, and disables the amphora driver there. This is a limitation of
+the role and is intended to be supported in the future.
+
 .. _Amphora image:
 
 Updating amphora images
