@@ -322,8 +322,15 @@ stackhpc_seed_firewalld_rules_template:
         network: "{{ provision_oc_net_name }}"
         state: enabled
     enabled: "{{ stackhpc_enable_redfish_exporter | default(false) }}"
-  # TODO: Rules if SNAT enabled on seed
 
+  # Node Exporter
+  - rules:
+      - port: 9100/tcp
+        network: "{{ provision_oc_net_name }}"
+        zone: "{{ provision_oc_net_name | net_zone }}"
+        state: enabled
+    enabled: "{{ seed_node_exporter_container_enabled | bool }}"
+  # TODO: Rules if SNAT enabled on seed
 ###############################################################################
 # Seed Hypervisor firewalld rules
 
