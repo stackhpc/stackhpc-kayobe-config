@@ -164,6 +164,33 @@ seed_redfish_exporter_container:
     volumes: "/opt/kayobe/containers/redfish_exporter/redfish_exporter.yml:/redfish_exporter.yml:ro"
     restart_policy: unless-stopped
 
+# container running Node Exporter, 
+# to scrape metrics for the seed
+seed_node_exporter_container_enabled: true
+
+seed_node_exporter_target:
+  target: "{{ admin_oc_net_name | net_ip(groups['seed'][0]) }}:9100"
+  labels:
+    instance: "{{ groups['seed'][0] }}"
+
+seed_node_exporter_container:
+  node_exporter:
+    image: quay.io/prometheus/node-exporter
+    tag: "v1.10.2"
+    command: >-
+      --path.procfs /host/proc
+      --path.sysfs /host/sys
+      --path.rootfs /host
+      --web.listen-address {{ admin_oc_net_name | net_ip }}:9100
+      {% if prometheus_node_exporter_cmdline_extras | default('') %}
+      {{ prometheus_node_exporter_cmdline_extras }}
+      {% endif %}
+    network_mode: host
+    pid_mode: host
+    restart_policy: unless-stopped
+    volumes:
+      - '/:/host:ro,rslave'
+
 # Dict of containers to deploy.
 # Example:
 # seed_containers:
@@ -177,6 +204,7 @@ seed_containers: >-
   {{ {} | combine(seed_pulp_container if seed_pulp_container_enabled | bool else {})
         | combine(seed_squid_container if seed_squid_container_enabled | bool else {})
         | combine(seed_redfish_exporter_container if seed_redfish_exporter_container_enabled | bool else {})
+        | combine(seed_node_exporter_container if seed_node_exporter_container_enabled | bool else{})
         | combine(seed_extra_containers) }}
 
 seed_extra_containers: {}
