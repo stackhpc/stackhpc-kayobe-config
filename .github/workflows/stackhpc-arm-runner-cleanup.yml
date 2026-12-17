@@ -1,0 +1,38 @@
+---
+name: Clean up ARM runners
+'on':
+  workflow_dispatch:
+  schedule:
+    # Every Saturday at 06:00 UTC
+    - cron: '0 6 * * 6'
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  arm-runner-cleanup:
+    name: Prune Docker images (${{ matrix.runner }})
+    if: github.repository == 'stackhpc/stackhpc-kayobe-config'
+    runs-on: [self-hosted, ARM64, "${{ matrix.runner }}"]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each label selects the runners of one ARM host, which share a
+        # Docker daemon.
+        runner: [sms, sms-alternate]
+    steps:
+      - name: Show Docker disk usage before pruning
+        run: docker system df
+
+      - name: Prune all unused Docker images
+        run: docker image prune -af
+
+      - name: Prune all Docker build cache
+        run: docker builder prune -af
+
+      - name: Show Docker disk usage after pruning
+        run: docker system df
