@@ -27,7 +27,7 @@ jobs:
 
       - name: Display link to package repository promotion workflows
         run: |
-          echo "::notice Package repository promote workflow: https://github.com/stackhpc/stackhpc-release-train/actions/workflows/package-promote.yml"
+          echo "::notice::Package repository promote workflow: https://github.com/stackhpc/stackhpc-release-train/actions/workflows/package-promote.yml"
 
       # NOTE(mgoddard): Trigger another CI workflow in the
       # stackhpc-release-train repository.
@@ -43,7 +43,7 @@ jobs:
 
       - name: Display link to container image promotion workflows
         run: |
-          echo "::notice Container image promote workflow: https://github.com/stackhpc/stackhpc-release-train/actions/workflows/container-promote.yml"
+          echo "::notice::Container image promote workflow: https://github.com/stackhpc/stackhpc-release-train/actions/workflows/container-promote.yml"
 
       - name: Trigger overcloud host image promotion
         run: |
@@ -57,7 +57,35 @@ jobs:
 
       - name: Display link to overcloud host image promotion workflows
         run: |
-          echo "::notice Overcloud host image promote workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/overcloud-host-image-promote.yml"
+          echo "::notice::Overcloud host image promote workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/overcloud-host-image-promote.yml"
+
+      - name: Trigger Ironic Python Agent (IPA) promotion
+        run: |
+          gh workflow run \
+          ipa-image-promote.yml \
+          --repo stackhpc/stackhpc-kayobe-config \
+          --ref $BRANCH_NAME
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
+
+      - name: Display link to Ironic Python Agent (IPA) promotion workflows
+        run: |
+          echo "::notice::Ironic Python Agent (IPA) promote workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/ipa-image-promote.yml"
+      
+      - name: Trigger Amphora image promotion
+        run: |
+          gh workflow run \
+          amphora-image-promote.yml \
+          --repo stackhpc/stackhpc-kayobe-config \
+          --ref $BRANCH_NAME
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
+
+      - name: Display link to Amphora image promotion workflows
+        run: |
+          echo "::notice::Amphora image promote workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/amphora-image-promote.yml"
 
       - name: Send message to Slack via Workflow Builder
         uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1

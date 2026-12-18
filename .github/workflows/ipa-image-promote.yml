@@ -18,7 +18,8 @@ on:
       image_tag:
         description: Tag to promote
         type: string
-        required: true
+        required: false
+        default: ''
 env:
   ANSIBLE_FORCE_COLOR: True
 jobs:
@@ -81,32 +82,44 @@ jobs:
         env:
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
 
-      - name: Promote Rocky Linux 10 IPA image artifact
+      - name: Gather Rocky Linux 10 overcloud IPA tag
+        id: rocky10_image_tag
         run: |
-          source venvs/kayobe/bin/activate &&
-          source src/kayobe-config/kayobe-env --environment ci-builder &&
-          kayobe playbook run \
-          src/kayobe-config/etc/kayobe/ansible/pulp/pulp-artifact-promote.yml \
-          -e artifact_type="ipa-images" \
-          -e os_distribution='rocky' \
-          -e os_release='10'
-        env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
-          KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
+          if [[ -n "$OVERRIDE_TAG" ]]; then
+            echo "image_tag=$OVERRIDE_TAG" >> $GITHUB_OUTPUT
+          else
+            echo image_tag=$(grep stackhpc_rocky_10_ipa_image_version: etc/kayobe/pulp-ipa-image-versions.yml | awk '{print $2}') >> $GITHUB_OUTPUT
+          fi
+        working-directory: src/kayobe-config
         if: inputs.rocky10
-
-      - name: Promote Rocky Linux 10 aarch64 IPA image artifact
-        run: |
-          source venvs/kayobe/bin/activate &&
-          source src/kayobe-config/kayobe-env --environment ci-builder &&
-          kayobe playbook run \
-          src/kayobe-config/etc/kayobe/ansible/pulp/pulp-artifact-promote.yml \
-          -e repository_name="ipa-images-${{ steps.openstack_release.outputs.openstack_release }}-rocky-10-aarch64" \
-          -e pulp_base_path="ipa-images/${{ steps.openstack_release.outputs.openstack_release }}/rocky/10/aarch64"
         env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
-          KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
+          OVERRIDE_TAG: ${{ inputs.image_tag }}
+
+      - name: Gather Rocky Linux 10 aarch64 overcloud IPA tag
+        id: rocky10_aarch64_image_tag
+        run: |
+          if [[ -n "$OVERRIDE_TAG" ]]; then
+            echo "image_tag=$OVERRIDE_TAG" >> $GITHUB_OUTPUT
+          else
+            echo image_tag=$(grep stackhpc_rocky_10_ipa_image_version_aarch64: etc/kayobe/pulp-ipa-image-versions.yml | awk '{print $2}') >> $GITHUB_OUTPUT
+          fi
+        working-directory: src/kayobe-config
         if: inputs.rocky10-aarch64
+        env:
+          OVERRIDE_TAG: ${{ inputs.image_tag }}
+
+      - name: Gather Ubuntu Noble overcloud IPA tag
+        id: ubuntu_noble_image_tag
+        run: |
+          if [[ -n "$OVERRIDE_TAG" ]]; then
+            echo "image_tag=$OVERRIDE_TAG" >> $GITHUB_OUTPUT
+          else
+            echo image_tag=$(grep stackhpc_ubuntu_noble_ipa_image_version: etc/kayobe/pulp-ipa-image-versions.yml | awk '{print $2}') >> $GITHUB_OUTPUT
+          fi
+        working-directory: src/kayobe-config
+        if: inputs.ubuntu-noble
+        env:
+          OVERRIDE_TAG: ${{ inputs.image_tag }}
 
       - name: Promote Rocky Linux 10 IPA image artifact
         run: |
@@ -118,7 +131,7 @@ jobs:
           -e os_distribution='rocky' \
           -e os_release='10'
         env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
+          ARTIFACT_TAG: ${{ steps.rocky10_image_tag.outputs.image_tag }}
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: inputs.rocky10
 
@@ -131,7 +144,7 @@ jobs:
           -e repository_name="ipa-images-${{ steps.openstack_release.outputs.openstack_release }}-rocky-10-aarch64" \
           -e pulp_base_path="ipa-images/${{ steps.openstack_release.outputs.openstack_release }}/rocky/10/aarch64"
         env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
+          ARTIFACT_TAG: ${{ steps.rocky10_aarch64_image_tag.outputs.image_tag }}
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: inputs.rocky10-aarch64
 
@@ -145,6 +158,6 @@ jobs:
           -e os_distribution='ubuntu' \
           -e os_release='noble'
         env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
+          ARTIFACT_TAG: ${{ steps.ubuntu_noble_image_tag.outputs.image_tag }}
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: inputs.ubuntu-noble
