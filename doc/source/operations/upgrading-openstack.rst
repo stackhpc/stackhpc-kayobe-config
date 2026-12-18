@@ -535,6 +535,13 @@ When ready to apply the changes:
 
    kayobe seed hypervisor host configure
 
+.. warning::
+
+   Kayobe may trigger a reboot of the seed hypervisor (if running Rocky Linux)
+   during host configuration when SELinux state has changed. Refer to the above
+   note for considering alternative access methods if the seed hypervisor is
+   also the Ansible control host.
+
 Upgrading the Seed
 ==================
 
@@ -891,6 +898,18 @@ least start with a small number of hosts:
 
    kayobe overcloud host configure --limit <host>
 
+.. warning::
+
+   Kayobe may trigger a group wide reboot of Rocky Linux hosts during host
+   configuration when SELinux state has changed. To prevent loss of HA services
+   such as Galera, RabbitMQ and loadbalancers run host configuration in
+   batches. For example:
+
+   .. code-block:: console
+
+      kayobe overcloud host configure --limit <controller0>
+      kayobe overcloud host configure --limit <controller1>
+      kayobe overcloud host configure --limit <controller2>
 
 .. warning::
 
