@@ -31,8 +31,9 @@ Known limitations
 The amphora driver does not work on Ubuntu currently in virtualised multinode
 environments.
 
-Ubuntu uses systemd-networkd, whose templates do not support the
-``bridge`` option as used with NetworkManager for Rocky.
+Ubuntu uses systemd-networkd, and the ``stackhpc.vxlan`` role does not support
+the ``bridge`` option as used with NetworkManager for Rocky even though
+systemd-networkd does support bridges.
 
 The ``ci-multinode`` environment keeps Ubuntu on the original network without
 the bridge, and disables the amphora driver there. This is a limitation of
