@@ -535,6 +535,13 @@ When ready to apply the changes:
 
    kayobe seed hypervisor host configure
 
+.. warning::
+
+   Kayobe may trigger reboots of hosts during host configuration (e.g. when
+   SELinux state has changed). Refer to the above note for considering
+   alternative access methods if the seed hypervisor is also the Ansible control
+   host.
+
 Upgrading the Seed
 ==================
 
@@ -891,6 +898,12 @@ least start with a small number of hosts:
 
    kayobe overcloud host configure --limit <host>
 
+.. warning::
+
+   Kayobe may trigger reboots of hosts during host configuration (e.g. when
+   SELinux state has changed). To prevent loss of HA services and hypervisors;
+   **Always** reconfigure hosts in small batches or one-by-one and ensure
+   hypervisors are drained prior to rebooting.
 
 .. warning::
 
