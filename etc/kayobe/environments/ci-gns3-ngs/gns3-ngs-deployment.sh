@@ -136,16 +136,17 @@ sudo ip link set dev p-tk00-0-ovs master brgns3
 
 mkdir -p "$KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/host_vars/"
 
-hosts_file= $KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/hosts
+hosts_file=$KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/hosts
 host="switch1"
 if ! awk '/^\[ctl-switches\]/{flag=1;next}/^\[/{flag=0} flag && $0 == "'"$host"'"' "$groups_file" | grep -q "$host"; then
     sed -i "/^\[ctl-switches\]$/a ${host}" "$hosts_file"
 fi
 
-cd "$GNS3_ROLE_PATH"
+cp -r $GNS3_ROLE_PATH/roles/gns3/ $KAYOBE_CONFIG_PATH/ansible/tests/.
 
 # run gns3 role
-ansible-playbook -i inventory.ini $KAYOBE_CONFIG_ROOT/ansible/tests/gns3-ngs.yml -e gns3_ansible_host_vars_dir=$KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/host_vars -vvv
+cd $GNS3_ROLE_PATH
+ansible-playbook -i inventory.ini $KAYOBE_CONFIG_PATH/ansible/tests/gns3-ngs.yml -e gns3_ansible_host_vars_dir=$KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/host_vars -vvv
 
 # Write dummy dnsmasq binary to /usr/sbin/dnsmasq
 sudo tee /usr/sbin/dnsmasq > /dev/null <<'EOF'
@@ -155,8 +156,14 @@ echo "Dnsmasq version 2.89"
 exit 0
 EOF
 
-source "$KAYOBE_CONFIG_ROOT/kayobe-env"
-pip install -e "$KAYOBE_PATH"
+cd "$BASE_PATH/venvs"
+set +u
+source kayobe/bin/activate
+set -u
+cd "$KAYOBE_CONFIG_ROOT"
+source kayobe-env --environment "$KAYOBE_ENVIRONMENT"
+
+pip install --force-reinstall -r $KAYOBE_CONFIG_ROOT/requirements.txt
 
 cd "$KAYOBE_PATH"
 
