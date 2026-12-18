@@ -28,8 +28,8 @@ veth pair.
 
 Known limitations
 =================
-
-The amphora driver does not work on Ubuntu currently in ci-multinode
+The amphora driver does not work on Ubuntu currently in virtualised multinode
+environments.
 
 Ubuntu uses systemd-networkd, whose templates do not support the
 ``bridge`` option as used with NetworkManager for Rocky.
