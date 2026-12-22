@@ -35,9 +35,11 @@
             cmd: "cat {{ lookup('ansible.builtin.env', 'KOLLA_CONFIG_PATH') }}/admin-openrc.sh"
           delegate_to: localhost
           register: credential
+          no_log: true
           changed_when: false
 
         - name: Set facts for admin credentials
+          no_log: true
           ansible.builtin.set_fact:
             stackhpc_os_capacity_auth_url: "{{ credential.stdout_lines | select('match', '.*OS_AUTH_URL*.') | first | split('=') | last | replace(\"'\", '') }}"
             stackhpc_os_capacity_project_name: "{{ credential.stdout_lines | select('match', '.*OS_PROJECT_NAME*.') | first | split('=') | last | replace(\"'\", '') }}"
@@ -50,6 +52,8 @@
           ansible.builtin.template:
             src: "{{ lookup('env', 'KAYOBE_CONFIG_PATH') }}/ansible/templates/os_capacity-clouds.yml.j2"
             dest: /opt/kayobe/os-capacity/clouds.yaml
+          # NOTE: The configuration file contains OpenStack credentials.
+          diff: false
           register: clouds_yaml_result
 
         - name: Copy CA certificate to OpenStack Capacity nodes
