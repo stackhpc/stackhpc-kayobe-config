@@ -12,7 +12,9 @@ cephadm_ceph_release: "squid"
 cephadm_image: "{{ stackhpc_docker_registry if stackhpc_sync_ceph_images | bool else 'quay.io' }}/ceph/ceph:{{ cephadm_image_tag }}"
 
 # Ceph container image tag.
-cephadm_image_tag: "v19.2.7"
+# NOTE(Saad-Tariq): Squid 19.2.6 added CephX aes256k credentials, which the
+# cephadm from noble-updates cannot load, so pin Ubuntu below it.
+cephadm_image_tag: "{{ 'v19.2.5' if os_distribution == 'ubuntu' else 'v19.2.7' }}"
 
 # HAProxy container image.
 cephadm_haproxy_image: "{{ stackhpc_docker_registry if stackhpc_sync_ceph_images | bool else 'quay.io' }}/ceph/haproxy:{{ cephadm_haproxy_image_tag }}"
