@@ -138,11 +138,14 @@ mkdir -p "$KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/host_va
 
 hosts_file=$KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/hosts
 host="switch1"
-if ! awk '/^\[ctl-switches\]/{flag=1;next}/^\[/{flag=0} flag && $0 == "'"$host"'"' "$groups_file" | grep -q "$host"; then
+if ! awk '/^\[ctl-switches\]/{flag=1;next}/^\[/{flag=0} flag && $0 == "'"$host"'"' "$hosts_file" | grep -q "$host"; then
     sed -i "/^\[ctl-switches\]$/a ${host}" "$hosts_file"
 fi
 
 cp -r $GNS3_ROLE_PATH/roles/gns3/ $KAYOBE_CONFIG_PATH/ansible/tests/.
+
+# WORKAROUND TO LATER REMOVE: replace 'Architecture' with 'Architectures' in /etc/apt/sources.list.d/ubuntu.sources
+sudo sed -i 's/^Architecture:/Architectures:/g' /etc/apt/sources.list.d/ubuntu.sources
 
 # run gns3 role
 cd $GNS3_ROLE_PATH
