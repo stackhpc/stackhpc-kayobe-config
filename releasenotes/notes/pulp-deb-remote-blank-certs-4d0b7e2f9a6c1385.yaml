@@ -1,0 +1,21 @@
+---
+upgrade:
+  - |
+    When syncing Ubuntu repositories to an existing local Pulp server, check
+    the ``components`` of the ``Ubuntu Noble-remote`` and ``Ubuntu Noble
+    security-remote`` remotes before running ``pulp-repo-sync.yml``. If they
+    are not ``main restricted universe``, set them using ``pulp deb remote
+    update --name <remote> --component main --component restricted --component
+    universe``. Otherwise a bug in ``pulp-glue`` versions before 0.39 corrupts
+    the components when the playbook updates the remote, and the synced
+    repositories are missing their ``Packages`` indices. The same applies to
+    any other change to the components, distributions or architectures of an
+    existing Deb remote.
+  - |
+    Client certificates are no longer cleared from existing Deb remotes in the
+    local Pulp server. If a remote still has a client certificate configured,
+    delete the remote and it will be recreated by ``pulp-repo-sync.yml``.
+fixes:
+  - |
+    Fixes ``This field may not be blank`` errors for ``client_cert`` and
+    ``client_key`` when configuring Deb remotes in the local Pulp server.
