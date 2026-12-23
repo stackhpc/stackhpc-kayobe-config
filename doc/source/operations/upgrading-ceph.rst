@@ -74,6 +74,12 @@ variables:
 Be sure to use a tag that `matches the release series
 <https://docs.ceph.com/en/latest/releases/>`__.
 
+On Ubuntu, ``cephadm_image_tag`` defaults to a release that predates the Cephx
+aes256k cipher, because the Ceph client currently loaded for the Ubuntu Kolla
+images cannot load keys in that format. That default is intended for new
+deployments. For existing ones, the value could be potentially changed
+based on what is required.
+
 Upgrading Host Packages
 =======================
 
