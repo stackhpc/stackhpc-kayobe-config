@@ -1,0 +1,18 @@
+---
+features:
+  - |
+    Adds a playbook, ``ansible/deployment/wazuh-retention.yml``, to configure
+    how long alerts are kept in the Wazuh indexer. By default, the retention
+    period is calculated so that the filesystem used by the indexer stays
+    around 75% full. Set ``wazuh_indexer_retention_days`` to use a fixed period
+    instead. It is run at the end of ``ansible/deployment/wazuh-manager.yml``
+    by default.
+upgrade:
+  - |
+    Running ``ansible/deployment/wazuh-manager.yml`` now permanently deletes
+    alerts older than the retention period from the Wazuh indexer. By default,
+    this is at most 270 days, and less if the disk is too small. Before
+    upgrading, set ``wazuh_retention_enabled`` to ``false`` to keep all alerts,
+    or ``wazuh_indexer_retention_days`` to choose the retention period. To see
+    what would be deleted, run ``ansible/deployment/wazuh-retention.yml`` with
+    ``--check``.
