@@ -104,13 +104,12 @@ cinder_cluster_name: "{{ 'stackhpc_test_cinder_cluster' if groups['controllers']
 ceph_rgw_swift_compatibility: false
 ceph_rgw_swift_account_in_url: true
 
-{% set rgw_storage_ips = lookup('vars', storage_net_name ~ '_ips', default={}) %}
 # host is only an haproxy label, and inject_facts_as_vars is disabled, so used the inventory hostname.
 # Hosts without an address are skipped, as this is also rendered before IP allocation has run.
 ceph_rgw_hosts:
-{% for rgw in groups['rgws'] if rgw in rgw_storage_ips %}
+{% for rgw in groups['rgws'] if storage_net_name | net_ip(rgw) %}
   - host: "{{ rgw }}"
-    ip: "{{ rgw_storage_ips[rgw] }}"
+    ip: "{{ storage_net_name | net_ip(rgw) }}"
     port: 8100
 {% endfor %}
 # Duration after which index is closed (default 30)
