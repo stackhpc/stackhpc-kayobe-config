@@ -417,6 +417,28 @@ average size of the last 30 daily indices. The result is capped at 270
 days, and the playbook fails if fewer than 7 days fit. If there is less than 7
 days of data to base the calculation on, 90 days is used.
 
+To apply retention whenever the Wazuh manager is deployed, which is recommended
+for new deployments, set ``wazuh_retention_enabled``. The retention playbook is
+then run at the end of ``wazuh-manager.yml``:
+
+.. code-block:: yaml
+   :caption: $KAYOBE_CONFIG_PATH/inventory/group_vars/wazuh-manager/wazuh-manager
+
+    wazuh_retention_enabled: true
+
+On an existing deployment, use ``--check`` as above before enabling this. The
+retention period is calculated again on each run, so it can become shorter if the
+amount of alerts increases, and more data is then deleted. Use a fixed retention
+period if you need to keep alerts for a certain time. If the disk is too small,
+``wazuh-manager.yml`` fails at this step, after Wazuh has been deployed.
+
+The calculation fails, rather than deleting too much, if older indices are closed or
+unavailable, or if the Wazuh manager has a large amount of data queued for the
+indexer. Fix the problem, or use a fixed retention period.
+
+Retention is configured using the first host in the ``wazuh-manager`` group. Any
+other hosts must be part of the same indexer cluster.
+
 The calculation is only done when the playbook is run. Run it again after a few
 weeks on a new deployment, and whenever the disk size or the amount of alerts
 changes significantly.

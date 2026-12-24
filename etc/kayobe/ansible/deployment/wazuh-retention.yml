@@ -84,16 +84,67 @@
           wazuh_indexer_retention_index_patterns must be a non-empty list of
           patterns starting with 'wazuh-'.
 
+    # The indexer may have just been restarted by wazuh-manager.yml. The size of
+    # an index is not reported until its shards have been recovered. Continue if the
+    # status is still red after 5 minutes, since new shards can not be allocated on a
+    # full disk. Indices with an unknown size are checked for below.
+    - name: Wait for the indexer to be ready
+      ansible.builtin.uri:
+        url: "{{ wazuh_indexer_api_url }}/_cluster/health"
+      register: cluster_health
+      until: cluster_health.status == 401 or cluster_health.json.status | default('red') != 'red'
+      retries: 30
+      delay: 10
+      failed_when: cluster_health.status != 200
+      check_mode: false
+
     # cd is the creation date in milliseconds, and ss is the size on disk.
     - name: Query size and age of indices
       ansible.builtin.uri:
-        url: "{{ wazuh_indexer_api_url }}/_cat/indices/{{ wazuh_indexer_retention_index_patterns | join(',') }}?format=json&bytes=b&h=index,status,cd,ss"
+        url: "{{ wazuh_indexer_api_url }}/_cat/indices/{{ wazuh_indexer_retention_index_patterns | join(',') }}?format=json&bytes=b&h=index,status,health,cd,ss"
       register: index_stats
       check_mode: false
 
     - name: Calculate retention period from disk size
       when: wazuh_indexer_retention_days is none
       block:
+        # The space used by these indices would be counted as other data, which
+        # makes the retention period too short. Ignore today's indices, since they
+        # may not have been allocated if the disk is full.
+        - name: Check that the size of all indices is known
+          ansible.builtin.assert:
+            that: unknown | length == 0
+            fail_msg: >-
+              The retention period can not be calculated because the size of these
+              indices is not known: {{ unknown | join(', ') }}. They are either
+              closed, or have shards which are not available. Fix or open them, or
+              set wazuh_indexer_retention_days explicitly.
+          vars:
+            unknown: >-
+              {%- set names = [] -%}
+              {%- set today = now(utc=true).strftime('%Y.%m.%d') -%}
+              {%- for index in index_stats.json
+                    if index.status != 'open' or index.health == 'red' or index.ss is none -%}
+              {%-   if today not in [index.index[-10:], '%Y.%m.%d' | strftime(index.cd | int // 1000, utc=true)] -%}
+              {%-     set _ = names.append(index.index) -%}
+              {%-   endif -%}
+              {%- endfor -%}
+              {{ names }}
+
+        # Data is queued here if the manager can not connect to the indexer. The db
+        # directory is not part of the queue. This only affects the calculation if the
+        # queue is on the same filesystem as the indexer.
+        - name: Query size of indexer queue
+          ansible.builtin.shell: >-
+            [ "$(stat -c %d /var/ossec/queue/indexer/)" = "$(stat -c %d /var/lib/wazuh-indexer/)" ]
+            && du -sB1 --exclude=db /var/ossec/queue/indexer/ || echo 0
+          register: indexer_queue_size
+          loop: "{{ groups['wazuh-manager'] }}"
+          delegate_to: "{{ item }}"
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
         - name: Query indexer filesystem size
           ansible.builtin.uri:
             url: "{{ wazuh_indexer_api_url }}/_nodes/data:true/stats/fs"
@@ -125,6 +176,18 @@
               {{ (days | dictsort | map(attribute=1) | list)[-(wazuh_indexer_retention_sample_days | int) :] }}
           vars:
             fs_totals: "{{ fs_stats.json.nodes.values() | map(attribute='fs.total') | list }}"
+
+        # Do not delete alerts to make space for the queue.
+        - name: Check that the indexer queue is not using the disk
+          ansible.builtin.assert:
+            that: queue_size | int <= retention_disk_total | int * 0.05
+            fail_msg: >-
+              The Wazuh manager has queued {{ queue_size | int | human_readable }}
+              of data in /var/ossec/queue/indexer because it could not connect to
+              the indexer. Fix the connection and delete the queue, or set
+              wazuh_indexer_retention_days explicitly.
+          vars:
+            queue_size: "{{ indexer_queue_size.results | map(attribute='stdout') | map('split') | map('first') | map('int') | sum }}"
 
         - name: Calculate number of days that fit on disk
           ansible.builtin.set_fact:
