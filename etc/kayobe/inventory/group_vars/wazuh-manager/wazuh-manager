@@ -142,3 +142,47 @@ wazuh_manager_vulnerability_detector:
       update_from_year: '2018'
       update_interval: '1h'
       name: '"nvd"'
+
+# Wazuh indexer data retention. Applied by wazuh-retention.yml.
+
+# Number of days to keep indices for. If unset, this is calculated from the
+# size of the indexer filesystem and the average amount of data indexed per day.
+wazuh_indexer_retention_days:
+
+# Target usage of the indexer filesystem, as a percentage of its total size.
+# This includes any other data on the filesystem. By default the indexer stops
+# allocating shards to a node at 85%.
+wazuh_indexer_retention_disk_percent: 75
+
+# Upper limit for the calculated number of days. The default avoids reaching
+# the OpenSearch limit of 1000 shards per node, given that Wazuh creates an
+# alerts index with 3 shards every day.
+wazuh_indexer_retention_max_days: 270
+
+# Fail, rather than delete data, if the calculated number of days is lower.
+wazuh_indexer_retention_min_days: 7
+
+# Number of most recent days used to calculate the average indexed per day.
+wazuh_indexer_retention_sample_days: 30
+
+# With fewer days of data than this, use wazuh_indexer_retention_fallback_days.
+wazuh_indexer_retention_min_sample_days: 7
+wazuh_indexer_retention_fallback_days: 90
+
+# Delete indices which have already expired when running the playbook, rather
+# than waiting for the indexer to do so in the background.
+wazuh_indexer_retention_delete_immediately: true
+
+# Indices to delete. Patterns must start with 'wazuh-'. Do not use 'wazuh-*',
+# since it includes indices which hold current state rather than logs. The
+# calculation assumes that one index is created per day.
+wazuh_indexer_retention_index_patterns:
+  - "wazuh-alerts-*"
+
+# Name and priority of the Index State Management policy.
+wazuh_indexer_retention_policy_id: kayobe-wazuh-retention
+wazuh_indexer_retention_policy_priority: 1
+
+# Certificate validation for the indexer API. The path is on the Wazuh manager.
+wazuh_indexer_retention_validate_certs: true
+wazuh_indexer_retention_ca_path: /etc/wazuh-indexer/certs/root-ca.pem

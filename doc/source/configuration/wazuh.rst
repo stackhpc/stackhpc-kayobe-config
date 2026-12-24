@@ -381,6 +381,65 @@ Troubleshooting
 
 Logs are in ``/var/log/wazuh-indexer/wazuh.log``. There are also logs in the journal.
 
+.. _wazuh-retention:
+
+Data retention (optional)
+-------------------------
+
+By default, Wazuh never deletes old alerts from the Wazuh indexer, which will
+eventually fill the disk. The following playbook creates an `Index State
+Management policy
+<https://documentation.wazuh.com/4.10/user-manual/wazuh-indexer-cluster/index-lifecycle-management.html>`__
+which deletes old indices, and applies it to both new and existing indices.
+
+.. warning::
+
+   Indices older than the retention period are permanently deleted. Check that
+   the retention period meets any compliance requirements you have.
+
+First, check which retention period would be used and which indices would be
+deleted, without making any changes:
+
+``kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/deployment/wazuh-retention.yml --check``
+
+Then apply it:
+
+``kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/deployment/wazuh-retention.yml``
+
+Indices which have already expired are deleted straight away to free disk space.
+After that, the indexer deletes indices in the background as they expire. Set
+``wazuh_indexer_retention_delete_immediately`` to ``false`` to leave all
+deletion to the background job.
+
+Indices can only be deleted based on their age, so the playbook calculates how
+many days of data fit in 75% of the filesystem used by the indexer, based on the
+average size of the last 30 daily indices. The result is capped at 270
+days, and the playbook fails if fewer than 7 days fit. If there is less than 7
+days of data to base the calculation on, 90 days is used.
+
+The calculation is only done when the playbook is run. Run it again after a few
+weeks on a new deployment, and whenever the disk size or the amount of alerts
+changes significantly.
+
+To use a fixed retention period instead, set the number of days:
+
+.. code-block:: yaml
+   :caption: $KAYOBE_CONFIG_PATH/inventory/group_vars/wazuh-manager/wazuh-manager
+
+    wazuh_indexer_retention_days: 90
+
+Indices which are already managed by another policy, such as one created in the
+Wazuh dashboard, are left alone. If that policy matches the same indices with the
+same priority, the playbook fails without deleting anything. Either delete the
+other policy, or increase ``wazuh_indexer_retention_policy_priority``.
+
+See the ``wazuh_indexer_retention_*`` variables in the same file for other options.
+
+.. note::
+
+   This only covers data in the Wazuh indexer. Logs written by the Wazuh manager
+   to ``/var/ossec/logs`` are not affected.
+
 Wazuh agents
 ============
 
