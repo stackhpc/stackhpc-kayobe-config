@@ -180,6 +180,21 @@
 #
 #infra_vm_containers:
 
+infra_vm_node_exporter_targets: >-
+  {%- set targets = [] -%}
+  {%- for host in groups.get('infra-vms', [])
+      if hostvars[host].infra_vm_node_exporter_container_enabled | default(false) | bool -%}
+    {%- set _ = targets.append({'target': (admin_oc_net_name | net_ip(host)) ~ ':9100', 'labels': {'instance': host}}) -%}
+  {%- endfor -%}
+  {{ targets }}
+
+# Whether to deploy the Node Exporter container on Infra VMs.
+# when deploying Infra VMs.
+#infra_vm_node_exporter_container_enabled:
+
+infra_vm_containers: >-
+  {{ {} | combine(stackhpc_extra_containers_node_exporter if infra_vm_node_exporter_container_enabled | bool else {}) }}
+
 # Whether to attempt a basic authentication login to a registry when
 # deploying controller containers
 #infra_vm_manage_containers_registry_attempt_login:

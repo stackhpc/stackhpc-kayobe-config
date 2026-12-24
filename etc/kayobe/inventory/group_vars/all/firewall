@@ -71,7 +71,8 @@ stackhpc_firewalld_rules_template: |
      (stackhpc_seed_firewalld_rules_template if 'seed' in group_names else []) +
      (stackhpc_seed_hypervisor_firewalld_rules_template if 'seed-hypervisor' in group_names else []) +
      (stackhpc_wazuh_manager_infra_vm_firewalld_rules_template if 'wazuh-manager' in group_names else []) +
-     (stackhpc_ansible_control_infra_vm_firewalld_rules_template if inventory_hostname == 'localhost' else []) }}
+     (stackhpc_ansible_control_infra_vm_firewalld_rules_template if inventory_hostname == 'localhost' else []) +
+     (stackhpc_infra_vm_firewalld_rules_template if 'infra-vms' in group_names else []) }}
 
 ###############################################################################
 # Debug Vars
@@ -270,6 +271,17 @@ stackhpc_wazuh_manager_infra_vm_firewalld_rules_template:
         network: "{{ provision_oc_net_name }}"
         state: enabled
     enabled: true
+
+###############################################################################
+# Infra VM firewalld rules (Node Exporter)
+stackhpc_infra_vm_firewalld_rules_template:
+ # Node Exporter
+  - rules:
+    - port: 9100/tcp
+      network: "{{ admin_oc_net_name }}"
+      zone: "{{ admin_oc_net_name | net_zone }}"
+      state: enabled
+    enabled: "{{ infra_vm_node_exporter_container_enabled | bool }}"
 
 ###############################################################################
 # Infra VM firewalld rules (Ansible Control)
