@@ -411,11 +411,12 @@ inventory and vulnerability data in the indexer.
 
 .. _wazuh-retention:
 
-Data retention (optional)
--------------------------
+Data retention
+--------------
 
-By default, Wazuh never deletes old alerts from the Wazuh indexer, which will
-eventually fill the disk. The following playbook creates an `Index State
+Wazuh itself never deletes old alerts from the Wazuh indexer, which would
+eventually fill the disk. To prevent this, ``wazuh-manager.yml`` runs the
+``wazuh-retention.yml`` playbook by default. It creates an `Index State
 Management policy
 <https://documentation.wazuh.com/4.10/user-manual/wazuh-indexer-cluster/index-lifecycle-management.html>`__
 which deletes old indices, and applies it to both new and existing indices.
@@ -423,14 +424,26 @@ which deletes old indices, and applies it to both new and existing indices.
 .. warning::
 
    Indices older than the retention period are permanently deleted. Check that
-   the retention period meets any compliance requirements you have.
+   the retention period meets any compliance requirements you have before running
+   ``wazuh-manager.yml`` on an existing deployment.
 
-First, check which retention period would be used and which indices would be
-deleted, without making any changes:
+To keep all alerts, disable this:
+
+.. code-block:: yaml
+   :caption: $KAYOBE_CONFIG_PATH/inventory/group_vars/wazuh-manager/wazuh-manager
+
+    wazuh_retention_enabled: false
+
+This does not remove a policy which has already been created. To stop it from
+deleting data, delete the ``kayobe-wazuh-retention`` policy in the Wazuh dashboard,
+and remove it from any indices which it manages.
+
+On an existing deployment, first check which retention period would be used and
+which indices would be deleted, without making any changes:
 
 ``kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/deployment/wazuh-retention.yml --check``
 
-Then apply it:
+Retention can also be applied without running ``wazuh-manager.yml``:
 
 ``kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/deployment/wazuh-retention.yml``
 
@@ -445,20 +458,10 @@ average size of the last 30 daily indices. The result is capped at 270
 days, and the playbook fails if fewer than 7 days fit. If there is less than 7
 days of data to base the calculation on, 90 days is used.
 
-To apply retention whenever the Wazuh manager is deployed, which is recommended
-for new deployments, set ``wazuh_retention_enabled``. The retention playbook is
-then run at the end of ``wazuh-manager.yml``:
-
-.. code-block:: yaml
-   :caption: $KAYOBE_CONFIG_PATH/inventory/group_vars/wazuh-manager/wazuh-manager
-
-    wazuh_retention_enabled: true
-
-On an existing deployment, use ``--check`` as above before enabling this. The
-retention period is calculated again on each run, so it can become shorter if the
-amount of alerts increases, and more data is then deleted. Use a fixed retention
-period if you need to keep alerts for a certain time. If the disk is too small,
-``wazuh-manager.yml`` fails at this step, after Wazuh has been deployed.
+The retention period is calculated again on each run, so it can become shorter if
+the amount of alerts increases, and more data is then deleted. Use a fixed
+retention period if you need to keep alerts for a certain time. If the disk is too
+small, ``wazuh-manager.yml`` fails at this step, after Wazuh has been deployed.
 
 The calculation fails, rather than deleting too much, if older indices are closed or
 unavailable, or if the Wazuh manager has a large amount of data queued for the
