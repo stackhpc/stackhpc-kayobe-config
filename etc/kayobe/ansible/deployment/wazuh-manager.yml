@@ -92,6 +92,7 @@
       when:
         - ossec_conf.content is defined
         - missing | length > 0
+      register: indexer_config_warning
       tags: prechecks
 
     - name: Gather installed package versions
@@ -131,6 +132,17 @@
           configured: "{{ dashboard_version }}"
       loop_control:
         label: "{{ item.package }}"
+      tags: prechecks
+
+    # A full run corrects the configuration, so only fail if just running the checks.
+    - name: Fail if the manager is not configured to use the indexer
+      ansible.builtin.fail:
+        msg: >-
+          The <indexer> section of /var/ossec/etc/ossec.conf does not match the
+          Kayobe configuration. See the warning above for details.
+      when:
+        - "'prechecks' in ansible_run_tags"
+        - indexer_config_warning is not skipped
       tags: prechecks
 
     # Versions of the wazuh-ansible role before 4.9.0 left this repository

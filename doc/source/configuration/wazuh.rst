@@ -396,8 +396,9 @@ configuration, without changing anything on the Wazuh manager:
 
 ``kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/deployment/wazuh-manager.yml --tags prechecks``
 
-If the installed packages are newer than configured, follow the instructions in
-the error message. Then run ``wazuh-manager.yml`` in full to correct the
+This fails if the installed packages are newer than configured, or if the indexer
+settings do not match. If the packages are newer, follow the instructions in the
+error message. Then run ``wazuh-manager.yml`` in full to correct the
 configuration and remove the repository. On Ubuntu, the role ignores
 ``dashboard_version``, so use a version of the role which matches the installed
 version.
