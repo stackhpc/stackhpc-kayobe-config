@@ -121,6 +121,8 @@
           vars:
             kolla_external_scheme: "{{ 'https' if kolla_enable_tls_external | bool else 'http' }}"
             kolla_internal_scheme: "{{ 'https' if kolla_enable_tls_internal | bool else 'http' }}"
+            kolla_internal_vip: "{{ kolla_internal_vip_address }}"
+            kolla_external_vip: "{{ kolla_external_vip_address }}"
             sct_grafana_url: "{{ kolla_external_scheme }}://{{ kolla_external_fqdn }}:3000"
             sct_grafana_username: "grafana_local_admin"
             sct_grafana_password: "{{ kolla_passwords.grafana_admin_password }}"
@@ -223,6 +225,29 @@
           register: ceph_results
           become: true
           when: "'mons' in group_names and stackhpc_cloud_ceph_tests.stat.exists"
+        - name: Check for TLS tests
+          ansible.builtin.stat:
+            path: "{{ repo_tmpdir.path }}/stackhpc_cloud_tests/tls"
+          register: stackhpc_tls_tests
+
+        - name: Run TLS tests
+          ansible.builtin.command:
+            cmd: >
+              {{ sct_venv }}/bin/py.test
+              --html={{ results_tmpdir.path }}/host-{{ inventory_hostname }}.html
+              --self-contained-html
+              --timeout {{ sct_timeout }}
+              -vv
+              "{{ repo_tmpdir.path }}/stackhpc_cloud_tests/tls"
+          environment:
+            SKIP_SCT: "{{ skip_sct | default(none) }}"
+            SKIP_FRONTENDS: "{{ skip_frontends | default(none) }}"
+            SKIP_BACKENDS: "{{ skip_backends | default(none) }}"
+          failed_when: host_results.rc not in [0, 1]
+          register: host_results
+          # Some host checks may need to run as root
+          become: true
+          when: "'controllers' in group_names and stackhpc_cloud_host_tests.stat.exists"
 
         # Host test results will be owned by root - we need to read and delete them
         - name: Change permissions on SCT host test results
