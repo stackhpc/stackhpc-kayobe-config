@@ -48,7 +48,7 @@ whether or not workloads or API requests are affected by any configuration chang
 
     kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/maintenance/cis.yml
 
-Targetting additional hosts
+Targeting additional hosts
 ---------------------------
 
 The ``cis.yml`` playbook targets hosts in the ``cis-hardening`` group. By
@@ -56,7 +56,7 @@ default this includes the ``overcloud`` group. You can adjust this group
 to suit your needs, e.g to add the seed VM:
 
 .. code-block:: yaml
-  :caption: $KAYOBE_CONFIG_PATH/inventory/groups
+  :caption: $KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/groups
 
   [cis-hardening:children]
   overcloud
@@ -71,10 +71,40 @@ If you want the hardening playbooks to run automatically, as part of
 host configure, simply set this flag to ``true``:
 
 .. code-block:: yaml
-  :caption: $KAYOBE_CONFIG_PATH/stackhpc.yml
+  :caption: $KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/stackhpc.yml
 
     stackhpc_enable_cis_benchmark_hardening_hook: true
 
 Alternatively, this can be toggled on a per-environment basis by
 setting it in an environment specific config file, or even on
 targeted hosts by using group or host vars.
+
+Common overrides
+----------------
+
+SSH users and groups
+^^^^^^^^^^^^^^^^^^^^
+
+The default hardening options restrict the users and groups allowed to SSH into hosts,
+by modifying directives in the ``sshd_config`` file, to the bootstrap user (``ubuntu``
+on Ubuntu, ``cloud-user`` on Rocky Linux), ``kolla``, and ``stack``.
+
+When using an identity management system such as FreeIPA to manage user access, these
+defaults must be overriden to allow access for additional users. These can be set
+globally in your environment, or for particular hosts that should provide this access.
+
+#. Ubuntu 24.04
+
+  .. code-block:: yaml
+    :caption: $KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/group_vars/cis-hardening/cis
+
+    ubtu24cis_sshd_allow_users: "*"
+    ubtu24cis_sshd_allow_groups: "ubuntu kolla stack <additional access groups>"
+
+#. Rocky Linux 10
+
+  .. code-block:: yaml
+    :caption: $KAYOBE_CONFIG_PATH/environments/$KAYOBE_ENVIRONMENT/inventory/group_vars/cis-hardening/cis
+
+    rhel10cis_sshd_allowusers: "*"
+    rhel10cis_sshd_allowgroups: "{{ bootstrap_user }} kolla stack <additional access groups>"
