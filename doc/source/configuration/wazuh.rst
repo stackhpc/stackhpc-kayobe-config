@@ -381,6 +381,34 @@ Troubleshooting
 
 Logs are in ``/var/log/wazuh-indexer/wazuh.log``. There are also logs in the journal.
 
+Disk filled by the indexer queue
+--------------------------------
+
+If the Wazuh manager can not connect to the indexer, it queues vulnerability and
+inventory data in ``/var/ossec/queue/indexer``, which can grow until the disk is
+full. This can happen if a package update upgrades Wazuh and replaces its
+configuration. The Wazuh package repository was previously left enabled on Ubuntu,
+and on Rocky Linux by older versions of the ``wazuh-ansible`` role, in
+``/etc/yum.repos.d/wazuh.repo``.
+
+Compare the installed versions and the indexer settings with the Kayobe
+configuration, without changing anything on the Wazuh manager:
+
+``kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/deployment/wazuh-manager.yml --tags prechecks``
+
+If the installed packages are newer than configured, follow the instructions in
+the error message. Then run ``wazuh-manager.yml`` in full to correct the
+configuration and remove the repository. On Ubuntu, the role ignores
+``dashboard_version``, so use a version of the role which matches the installed
+version.
+
+This does not delete data which is already queued. Once the manager is connected to
+the indexer, stop ``wazuh-manager``, delete everything in
+``/var/ossec/queue/indexer`` except for the ``db`` directory, and start it again.
+Alerts are not affected, but the queued data can not be recovered. Do not delete
+``db``, since the manager then removes entries which are missing from it from the
+inventory and vulnerability data in the indexer.
+
 .. _wazuh-retention:
 
 Data retention (optional)

@@ -48,12 +48,122 @@
   hosts: wazuh-manager
   become: true
   become_user: root
+  # Run only the checks using --tags prechecks. The role defaults are available
+  # here, so the versions are those that would be used, even if they are not set in
+  # the Kayobe configuration.
+  pre_tasks:
+    - name: Read Wazuh manager configuration
+      ansible.builtin.slurp:
+        src: /var/ossec/etc/ossec.conf
+      register: ossec_conf
+      # Not found on a new deployment.
+      failed_when: false
+      no_log: true
+      tags: prechecks
+
+    # Data is queued here if the manager can not connect to the indexer.
+    - name: Query size of indexer queue
+      ansible.builtin.command: du -sh /var/ossec/queue/indexer
+      register: indexer_queue
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      tags: prechecks
+
+    - name: Warn if the manager is not configured to use the indexer
+      ansible.builtin.debug:
+        msg:
+          - >-
+            WARNING: The <indexer> section of /var/ossec/etc/ossec.conf does not
+            match the Kayobe configuration. It may have been replaced by a package
+            update. The manager may not be able to send data to the indexer, and
+            will queue it on disk instead. Running this playbook in full corrects
+            the configuration, but does not delete the queue.
+          - "Missing settings: {{ missing | join(', ') }}"
+          - "Size of queue: {{ indexer_queue.stdout | default('unknown', true) }}"
+      vars:
+        section: "{{ ossec_conf.content | b64decode | regex_search('<indexer>[\\s\\S]*?</indexer>') | default('', true) }}"
+        expected: >-
+          {{ ['<host>https://'] | product(wazuh_manager_indexer.hosts, [':' ~ filebeat_output_indexer_port ~ '</host>']) | map('join') | list
+             + ['<ca>' ~ filebeat_ssl_dir ~ '/root-ca.pem</ca>',
+                '<certificate>' ~ filebeat_ssl_dir ~ '/' ~ filebeat_node_name ~ '.pem</certificate>',
+                '<key>' ~ filebeat_ssl_dir ~ '/' ~ filebeat_node_name ~ '-key.pem</key>'] }}
+        missing: "{{ expected | reject('in', section) | list }}"
+      when:
+        - ossec_conf.content is defined
+        - missing | length > 0
+      tags: prechecks
+
+    - name: Gather installed package versions
+      ansible.builtin.package_facts:
+      tags: prechecks
+
+    # This happens if the packages were upgraded outside of this playbook, e.g.
+    # by a package update. The configuration files would be replaced with ones for
+    # an older version.
+    - name: Check that the installed Wazuh packages are not newer than configured
+      ansible.builtin.assert:
+        that: installed is version(item.configured | string, '<=')
+        fail_msg: >-
+          {{ item.package }} {{ installed }} is installed, but {{ item.variable }}
+          is {{ item.configured }}. Use a version of the wazuh-ansible role in
+          $KAYOBE_CONFIG_PATH/ansible/requirements.yml which supports the installed
+          version, and if its default is still older, set {{ item.variable }} to
+          {{ installed }} in
+          $KAYOBE_CONFIG_PATH/inventory/group_vars/wazuh-manager/wazuh-manager, or
+          the equivalent file in your environment. Also check that the Wazuh
+          package repository is not enabled on this host.
+          {{ 'On Ubuntu, the role ignores dashboard_version, so the default version in the role must match the installed version.'
+             if ansible_facts.os_family == 'Debian' else '' }}
+        success_msg: "{{ item.package }}: {{ installed }} installed, {{ item.configured }} configured"
+      vars:
+        installed: "{{ ansible_facts.packages[item.package][0].version.split('-')[0] }}"
+      when: item.package in ansible_facts.packages
+      loop:
+        - package: wazuh-manager
+          variable: wazuh_manager_version
+          configured: "{{ wazuh_manager_version }}"
+        - package: wazuh-indexer
+          variable: indexer_version
+          configured: "{{ indexer_version }}"
+        - package: wazuh-dashboard
+          variable: dashboard_version
+          configured: "{{ dashboard_version }}"
+      loop_control:
+        label: "{{ item.package }}"
+      tags: prechecks
+
+    # Versions of the wazuh-ansible role before 4.9.0 left this repository
+    # enabled, so package updates could upgrade Wazuh.
+    - name: Remove package repository left by older versions of the role
+      ansible.builtin.yum_repository:
+        name: wazuh_repo
+        file: wazuh
+        state: absent
+      when: ansible_facts.os_family == 'RedHat'
+
+    # The same versions of the role did not set signed-by, which conflicts with the
+    # repository added by newer versions.
+    - name: Remove unsigned package repository left by older versions of the role
+      ansible.builtin.apt_repository:
+        repo: deb https://packages.wazuh.com/4.x/apt/ stable main
+        state: absent
+        update_cache: false
+      when: ansible_facts.os_family == 'Debian'
   roles:
     - role: wazuh-ansible/wazuh-ansible/roles/wazuh/wazuh-indexer
     - role: wazuh-ansible/wazuh-ansible/roles/wazuh/ansible-wazuh-manager
     - role: wazuh-ansible/wazuh-ansible/roles/wazuh/ansible-filebeat-oss
     - role: wazuh-ansible/wazuh-ansible/roles/wazuh/wazuh-dashboard
   post_tasks:
+    # The wazuh-dashboard role does not remove this on Ubuntu. Package updates
+    # could upgrade Wazuh if it is left enabled.
+    - name: Remove Wazuh package repository
+      ansible.builtin.apt_repository:
+        repo: "{{ wazuh_repo.apt }}"
+        state: absent
+      when: ansible_facts.os_family == 'Debian'
+
     - name: Use custom SCA policies
       notify:
         - Restart wazuh
