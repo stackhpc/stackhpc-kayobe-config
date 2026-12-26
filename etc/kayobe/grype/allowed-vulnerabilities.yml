@@ -32,9 +32,12 @@ bifrost_deploy_allowed_vulnerabilities:
   - CVE-2025-22871
   - CVE-2025-68121
 
+# CVE-2026-37236 is in grpc-gateway, and only allows bypassing method-based
+# access controls enforced by an upstream proxy, which is not used here.
 etcd_allowed_vulnerabilities:
   - CVE-2025-68121
   - CVE-2026-33186
+  - CVE-2026-37236
 
 fluentd_allowed_vulnerabilities:
   - CVE-2026-42257
@@ -50,8 +53,12 @@ letsencrypt_lego_allowed_vulnerabilities:
   - CVE-2026-33186
   - CVE-2026-39834
 
+# CVE-2026-111108 and CVE-2026-111115 affect request parsing in Kafka brokers.
+# OpenSearch only bundles kafka-clients for audit logging and is not a broker.
 opensearch_allowed_vulnerabilities:
   - CVE-2026-75595
+  - CVE-2026-111108
+  - CVE-2026-111115
   - GHSA-cg2g-xh64-v4q7
 
 # CVE-2026-106445 and CVE-2026-106446 are in handlebars, and require
@@ -65,6 +72,7 @@ opensearch_dashboards_allowed_vulnerabilities:
 
 prometheus_alertmanager_allowed_vulnerabilities:
   - CVE-2026-33186
+  - CVE-2026-37236  # see etcd above
 
 prometheus_blackbox_exporter_allowed_vulnerabilities:
   - CVE-2025-68121
