@@ -5,6 +5,13 @@
 # Ceph release name.
 cephadm_ceph_release: "tentacle"
 
+# Needed so stackhpc.cephadm role can set up ceph repo and pull
+# the correct cephadm version. The fallback is noble-updates for Ubuntu
+# which pulls in a cephadm version that is not compatible with tentacle.
+#FIXME: Remove in skc bump PR once stackhpc.cephadm role in
+# ansible-collection-cephadm has been merged
+cephadm_custom_repos: false
+
 # Ceph FSID.
 #cephadm_fsid:
 
@@ -86,8 +93,14 @@ cephadm_cluster_network: "{{ storage_mgmt_net_name | net_cidr }}"
 cephadm_commands_pre: "{{ cephadm_commands_pre_default + cephadm_commands_pre_extra }}"
 cephadm_commands_post: "{{ cephadm_commands_post_default + cephadm_commands_post_extra }}"
 
-cephadm_commands_pre_default: []
+# The Ceph client in the Ubuntu Kolla images predates the aes256k cipher.
+cephadm_commands_pre_default: "{{ cephadm_commands_old_cipher if os_distribution == 'ubuntu' else [] }}"
 cephadm_commands_pre_extra: []
+
+# Issue Cephx keys in the older cipher, which a Tentacle 20.2.0 client can load.
+cephadm_commands_old_cipher:
+  - "mon set auth_allowed_ciphers aes,aes256k"
+  - "mon set auth_preferred_cipher aes"
 
 cephadm_commands_post_default: "{{ ['mgr module enable prometheus'] if kolla_enable_prometheus_ceph_mgr_exporter | default(False) | bool else [] }}"
 cephadm_commands_post_extra: []
