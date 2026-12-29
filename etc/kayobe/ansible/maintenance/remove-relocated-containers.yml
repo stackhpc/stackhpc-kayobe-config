@@ -1,0 +1,110 @@
+---
+# Removes containers left behind when a service moves to different hosts during
+# an OpenStack upgrade.
+#
+# A container is removed if it is from an older release than openstack_release,
+# and another host runs a container of the same name from openstack_release.
+#
+# Only run this once all hosts have been upgraded.
+#
+# One example where this was needed was when cinder-volume
+# moved from storage nodes to controller nodes in 2025.1->2026.1 upgrade.
+# It can cause problems if old containers keep using older configs.
+# This hook intends to fix all cases like this in the future.
+
+- name: Remove relocated containers
+  hosts: overcloud
+  gather_facts: false
+  vars:
+    remove_relocated_containers_confirm: false
+  tags:
+    - remove-relocated-containers
+  tasks:
+    - name: List Kolla containers
+      ansible.builtin.command:
+        cmd: >-
+          {{ container_engine | default('docker') }} ps --all
+          --filter label=kolla_version
+          --format {% raw %}'{{ .Names }} {{ .Image }}'{% endraw %}
+      register: kolla_containers
+      changed_when: false
+      check_mode: false
+      become: true
+
+    - name: Sort containers by release
+      vars:
+        container_name: "{{ item.split(' ') | first }}"
+        image_tag: "{{ item.split(':') | last }}"
+        image_release: "{{ image_tag.split('-') | first }}"
+        is_old: "{{ image_release is match('^[0-9]{4}\\.[0-9]$') and image_release is version(openstack_release, '<') }}"
+        is_current: "{{ image_release == openstack_release | string }}"
+      ansible.builtin.set_fact:
+        old_containers: "{{ old_containers | default([]) + ([container_name] if is_old | bool else []) }}"
+        current_containers: "{{ current_containers | default([]) + ([container_name] if is_current | bool else []) }}"
+      loop: "{{ kolla_containers.stdout_lines }}"
+
+    - name: Find relocated containers
+      vars:
+        upgraded_containers: "{{ ansible_play_hosts | map('extract', hostvars, 'current_containers') | select('defined') | flatten | unique }}"
+      ansible.builtin.set_fact:
+        relocated_containers: "{{ old_containers | default([]) | intersect(upgraded_containers) }}"
+
+    - name: Show relocated containers
+      ansible.builtin.debug:
+        var: relocated_containers
+
+    - name: Show containers which have not been upgraded on any host
+      vars:
+        not_upgraded: "{{ old_containers | default([]) | difference(relocated_containers) }}"
+      ansible.builtin.debug:
+        msg: "Not removing {{ not_upgraded | join(', ') }}. These were not upgraded "
+      when: not_upgraded | length > 0
+
+    - name: Prompt to confirm removal
+      ansible.builtin.pause:
+        prompt: >
+          The relocated containers listed above will be removed.
+          If you want to proceed type: yes
+      register: pause_prompt
+      delegate_to: localhost
+      run_once: true
+      when:
+        - not remove_relocated_containers_confirm | bool
+        - ansible_play_hosts | map('extract', hostvars, 'relocated_containers') | flatten | length > 0
+
+    - name: Fail if removal is not confirmed
+      ansible.builtin.assert:
+        that: remove_relocated_containers_confirm | bool or pause_prompt.user_input | default('') == 'yes'
+        fail_msg: >
+          Removal has not been confirmed. You must either type 'yes' when
+          prompted, or set ``remove_relocated_containers_confirm: true``.
+      when: relocated_containers | length > 0
+
+    # Kolla runs each container from a systemd unit, which would restart it.
+    - name: Stop and disable container services
+      ansible.builtin.systemd:
+        name: "kolla-{{ item }}-container.service"
+        state: stopped
+        enabled: false
+      loop: "{{ relocated_containers }}"
+      become: true
+
+    - name: Remove containers
+      ansible.builtin.command:
+        cmd: "{{ container_engine | default('docker') }} rm {{ item }}"
+      loop: "{{ relocated_containers }}"
+      changed_when: true
+      become: true
+
+    - name: Remove container service files
+      ansible.builtin.file:
+        path: "/etc/systemd/system/kolla-{{ item }}-container.service"
+        state: absent
+      loop: "{{ relocated_containers }}"
+      become: true
+
+    - name: Reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: relocated_containers | length > 0
+      become: true
