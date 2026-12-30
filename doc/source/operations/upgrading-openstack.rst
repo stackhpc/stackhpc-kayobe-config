@@ -744,6 +744,11 @@ Upgrade Wazuh Manager services
 
    Is this the correct way to update Wazuh Manager?
 
+.. warning::
+
+   This permanently deletes old alerts from the Wazuh indexer by default. See
+   :ref:`wazuh-retention` to check what would be deleted, or to disable this.
+
 Run the following playbook to update Wazuh Manager services and configuration:
 
 .. code-block:: console
