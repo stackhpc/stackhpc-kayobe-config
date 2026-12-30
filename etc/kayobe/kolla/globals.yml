@@ -52,8 +52,8 @@ prometheus_ceph_mgr_exporter_endpoints:
 {% endfor %}
 {% endif %}
 
-prometheus_node_exporter_targets_extra: {{ [seed_node_exporter_target] if (seed_node_exporter_container_enabled | default(false) | bool) and (groups.get('seed', []) | length > 0) else [] }}
-
+# Set node exporter endpoints for infra-vms and seed node
+prometheus_node_exporter_targets_extra: {{ ([seed_node_exporter_target] if (seed_node_exporter_container_enabled | default(false) | bool) and groups.get('seed', []) else []) + infra_vm_node_exporter_targets }}
 # Use inventory hostnames as labels
 prometheus_instance_label: "{% raw %}{{ ansible_facts.hostname }}{% endraw %}"
 

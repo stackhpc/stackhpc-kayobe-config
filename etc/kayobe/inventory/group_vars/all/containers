@@ -1,0 +1,23 @@
+---
+#########################################
+# StackHPC extra container definitions
+#########################################
+
+# StackHPC node exporter container
+stackhpc_extra_containers_node_exporter:
+    node_exporter:
+        image: quay.io/prometheus/node-exporter
+        tag: v1.10.2
+        command: >-
+            --path.procfs /host/proc
+            --path.sysfs /host/sys
+            --path.rootfs /host
+            --web.listen-address {{ admin_oc_net_name | net_ip }}:9100
+            {% if prometheus_node_exporter_cmdline_extras | default('') %}
+            {{ prometheus_node_exporter_cmdline_extras }}
+            {% endif %}
+        network_mode: host
+        pid_mode: host
+        restart_policy: unless-stopped
+        volumes:
+        - '/:/host:ro,rslave'
