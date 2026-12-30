@@ -12,9 +12,10 @@ on:
         required: true
         default: stackhpc/2026.1
       artifact_branch:
-        description: Branch to prepare artifact changes on (PR head)
+        description: Existing preparation branch to resume, or leave empty to generate one
         type: string
-        required: true
+        required: false
+        default: ''
       runner_env:
         description: Cloud to use for image builds
         type: choice
@@ -73,7 +74,7 @@ jobs:
     timeout-minutes: 350
     env:
       SOURCE_BRANCH: ${{ inputs.release_branch || 'automation/2026.1/bump-all-artifacts' }}
-      TARGET_BRANCH: ${{ inputs.artifact_branch || 'automation/test-all-artifacts-2026.1-v2' }}
+      TARGET_BRANCH: ${{ inputs.artifact_branch || (github.event_name == 'push' && 'automation/test-all-artifacts-2026.1-v2') || '' }}
       RUNNER_ENV: ${{ inputs.runner_env || 'SMS Lab' }}
       ALL_COMPONENTS: ${{ github.event_name == 'push' || inputs.all_components }}
     steps:
@@ -120,10 +121,22 @@ jobs:
           fi
           echo "requested=$(IFS=,; echo "${requested[*]}")" >> "$GITHUB_OUTPUT"
 
-      - name: Create the target branch
+      - name: Resolve the preparation branch
         env:
           SOURCE_BRANCH: ${{ env.SOURCE_BRANCH }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+        run: |
+          if [[ -z "$TARGET_BRANCH" ]]; then
+            release_name=${SOURCE_BRANCH##*/}
+            slug="all-artifacts-$(date -u +%Y%m%d-%H%M%S)"
+            TARGET_BRANCH="artifact-bump/$release_name/$slug"
+            echo "Generated preparation branch: $TARGET_BRANCH"
+          else
+            echo "Using preparation branch: $TARGET_BRANCH"
+          fi
+          echo "TARGET_BRANCH=$TARGET_BRANCH" >> "$GITHUB_ENV"
+
+      - name: Create the target branch
         run: |
           case "$TARGET_BRANCH" in
             ''|-*|*' '*|*'..'*|*[!A-Za-z0-9._/-]*)
@@ -145,7 +158,6 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run package-update-kayobe.yml \
@@ -196,8 +208,6 @@ jobs:
       - name: Commit package repository snapshots
         if: steps.components.outputs.package == 'true'
         continue-on-error: true
-        env:
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           snapshot=$(find package-update-artifact -type f -name pulp-repo-versions.yml -print -quit || true)
           if [[ -z "$snapshot" ]]; then
@@ -215,7 +225,6 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
           RUNNER_ENV: ${{ env.RUNNER_ENV }}
           IPA_ENABLED: ${{ steps.components.outputs.ipa }}
           HOST_ENABLED: ${{ steps.components.outputs.host }}
@@ -257,7 +266,6 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
           IPA_ENABLED: ${{ steps.components.outputs.ipa }}
           HOST_ENABLED: ${{ steps.components.outputs.host }}
           CONTAINERS_ENABLED: ${{ steps.components.outputs.containers }}
@@ -289,7 +297,6 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
           IPA_ENABLED: ${{ steps.components.outputs.ipa }}
           HOST_ENABLED: ${{ steps.components.outputs.host }}
           AMPHORA_ENABLED: ${{ steps.components.outputs.amphora }}
@@ -320,7 +327,6 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run package-build-ofed.yml \
@@ -347,7 +353,6 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run package-update-kayobe.yml \
@@ -398,8 +403,6 @@ jobs:
       - name: Commit OFED package snapshots
         if: steps.components.outputs.ofed == 'true'
         continue-on-error: true
-        env:
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           snapshot=$(find package-update-artifact -type f -name pulp-repo-versions.yml -print -quit || true)
           if [[ -z "$snapshot" ]]; then
@@ -420,7 +423,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SOURCE_BRANCH: ${{ env.SOURCE_BRANCH }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
           COMPONENTS: ${{ steps.components.outputs.requested }}
         run: |
           pr_number=$(gh pr list \
@@ -429,8 +431,8 @@ jobs:
             --base "$SOURCE_BRANCH" \
             --json number \
             --jq '.[0].number // empty')
-          body=$(printf '## Automated artifact refresh\n\nPrepared changes for `%s`.\n\n**Components requested:** `%s`\n\nTo retry failed components, re-run with `resume=true` and a narrower components list.\n' \
-            "$SOURCE_BRANCH" "$COMPONENTS")
+          body=$(printf '## Automated artifact refresh\n\nPrepared changes on `%s` for `%s`.\n\n**Components requested:** `%s`\n\nTo retry failed components, re-run using this preparation branch and a narrower components list.\n' \
+            "\`$TARGET_BRANCH\`" "\`$SOURCE_BRANCH\`" "\`$COMPONENTS\`")
           if [[ -n "$pr_number" ]]; then
             gh pr edit "$pr_number" \
               --repo stackhpc/stackhpc-kayobe-config \
