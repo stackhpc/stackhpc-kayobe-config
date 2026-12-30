@@ -21,6 +21,16 @@ on:
         default: SMS Lab
         options:
           - SMS Lab
+      components:
+        description: Comma-separated components to build, or all
+        type: string
+        required: false
+        default: all
+      resume:
+        description: Reuse an existing target branch
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   actions: write
@@ -40,6 +50,8 @@ jobs:
       SOURCE_BRANCH: ${{ inputs.source_branch || 'automation/2026.1/bump-all-artifacts' }}
       TARGET_BRANCH: ${{ inputs.target_branch || 'automation/test-all-artifacts-2026.1-v2' }}
       RUNNER_ENV: ${{ inputs.runner_env || 'SMS Lab' }}
+      COMPONENTS: ${{ inputs.components || 'all' }}
+      RESUME: ${{ inputs.resume || 'false' }}
     steps:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install --yes gh git unzip
@@ -50,10 +62,34 @@ jobs:
           ref: ${{ env.SOURCE_BRANCH }}
           fetch-depth: 0
 
+      - name: Resolve components
+        id: components
+        env:
+          COMPONENTS: ${{ env.COMPONENTS }}
+        run: |
+          valid="package ipa host containers amphora ofed"
+          if [[ "$COMPONENTS" != "all" ]]; then
+            IFS=',' read -ra requested <<< "$COMPONENTS"
+            for component in "${requested[@]}"; do
+              if [[ ! " $valid " =~ " $component " ]]; then
+                echo "Unknown component: $component"
+                exit 1
+              fi
+            done
+          fi
+          for component in $valid; do
+            enabled=false
+            if [[ "$COMPONENTS" == "all" || ",$COMPONENTS," == *",$component,"* ]]; then
+              enabled=true
+            fi
+            echo "$component=$enabled" >> "$GITHUB_OUTPUT"
+          done
+
       - name: Create the target branch
         env:
           SOURCE_BRANCH: ${{ env.SOURCE_BRANCH }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+          RESUME: ${{ env.RESUME }}
         run: |
           case "$TARGET_BRANCH" in
             ''|-*|*' '*|*'..'*|*[!A-Za-z0-9._/-]*)
@@ -61,15 +97,22 @@ jobs:
               exit 1
               ;;
           esac
-          if git ls-remote --exit-code --heads origin "$TARGET_BRANCH" >/dev/null 2>&1; then
-            echo "Target branch already exists: $TARGET_BRANCH"
-            exit 1
+          if [[ "$RESUME" == "true" ]]; then
+            git fetch origin "$TARGET_BRANCH"
+            git switch -C "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
+          else
+            if git ls-remote --exit-code --heads origin "$TARGET_BRANCH" >/dev/null 2>&1; then
+              echo "Target branch already exists: $TARGET_BRANCH"
+              exit 1
+            fi
+            git switch -c "$TARGET_BRANCH"
+            git push origin "HEAD:$TARGET_BRANCH"
           fi
-          git switch -c "$TARGET_BRANCH"
-          git push origin "HEAD:$TARGET_BRANCH"
 
       - name: Update package repository snapshots
         id: package_update
+        if: steps.components.outputs.package == 'true'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
@@ -100,6 +143,7 @@ jobs:
 
       - name: Find package repository snapshot artifact
         id: package_artifact
+        if: steps.components.outputs.package == 'true' && steps.package_update.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
           RUN_ID: ${{ steps.package_update.outputs.run_id }}
@@ -120,6 +164,8 @@ jobs:
           path: package-update-artifact
 
       - name: Commit package repository snapshots
+        if: steps.components.outputs.package == 'true'
+        continue-on-error: true
         env:
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
@@ -136,58 +182,56 @@ jobs:
           git push origin "HEAD:$TARGET_BRANCH"
 
       - name: Dispatch independent artifact builds
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
           RUNNER_ENV: ${{ env.RUNNER_ENV }}
+          IPA_ENABLED: ${{ steps.components.outputs.ipa }}
+          HOST_ENABLED: ${{ steps.components.outputs.host }}
+          CONTAINERS_ENABLED: ${{ steps.components.outputs.containers }}
+          AMPHORA_ENABLED: ${{ steps.components.outputs.amphora }}
         run: |
-          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          echo "IPA_STARTED=$started" >> "$GITHUB_ENV"
-          gh workflow run ipa-image-build.yml \
-            --repo stackhpc/stackhpc-kayobe-config \
-            --ref "$TARGET_BRANCH" \
-            -f rocky10=true \
-            -f rocky10-aarch64=true \
-            -f ubuntu-noble=true \
-            -f runner_env="$RUNNER_ENV" \
-            -f update_branch="$TARGET_BRANCH"
-          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          echo "HOST_STARTED=$started" >> "$GITHUB_ENV"
-          gh workflow run overcloud-host-image-build.yml \
-            --repo stackhpc/stackhpc-kayobe-config \
-            --ref "$TARGET_BRANCH" \
-            -f rocky10=true \
-            -f rocky10-aarch64=true \
-            -f ubuntu-noble=true \
-            -f runner_env="$RUNNER_ENV" \
-            -f create_skc_pr=false \
-            -f update_branch="$TARGET_BRANCH"
-          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          echo "CONTAINER_STARTED=$started" >> "$GITHUB_ENV"
-          gh workflow run stackhpc-container-image-build.yml \
-            --repo stackhpc/stackhpc-kayobe-config \
-            --ref "$TARGET_BRANCH" \
-            -f overcloud=true \
-            -f seed=true \
-            -f rocky-linux-10=true \
-            -f ubuntu-noble=true \
-            -f push=true \
-            -f sbom=true \
-            -f push-critical=false \
-            -f runner_env="$RUNNER_ENV" \
-            -f update_branch="$TARGET_BRANCH"
-          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          echo "AMPHORA_STARTED=$started" >> "$GITHUB_ENV"
-          gh workflow run amphora-image-build.yml \
-            --repo stackhpc/stackhpc-kayobe-config \
-            --ref "$TARGET_BRANCH" \
-            -f runner_env="$RUNNER_ENV" \
-            -f create_skc_pr=false \
-            -f update_branch="$TARGET_BRANCH"
+          if [[ "$IPA_ENABLED" == "true" ]]; then
+            echo "IPA_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+            gh workflow run ipa-image-build.yml \
+              --repo stackhpc/stackhpc-kayobe-config --ref "$TARGET_BRANCH" \
+              -f rocky10=true -f rocky10-aarch64=true -f ubuntu-noble=true \
+              -f runner_env="$RUNNER_ENV" -f update_branch="$TARGET_BRANCH" || true
+          fi
+          if [[ "$HOST_ENABLED" == "true" ]]; then
+            echo "HOST_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+            gh workflow run overcloud-host-image-build.yml \
+              --repo stackhpc/stackhpc-kayobe-config --ref "$TARGET_BRANCH" \
+              -f rocky10=true -f rocky10-aarch64=true -f ubuntu-noble=true \
+              -f runner_env="$RUNNER_ENV" -f create_skc_pr=false \
+              -f update_branch="$TARGET_BRANCH" || true
+          fi
+          if [[ "$CONTAINERS_ENABLED" == "true" ]]; then
+            echo "CONTAINER_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+            gh workflow run stackhpc-container-image-build.yml \
+              --repo stackhpc/stackhpc-kayobe-config --ref "$TARGET_BRANCH" \
+              -f overcloud=true -f seed=true -f rocky-linux-10=true \
+              -f ubuntu-noble=true -f push=true -f sbom=true \
+              -f push-critical=false -f runner_env="$RUNNER_ENV" \
+              -f update_branch="$TARGET_BRANCH" || true
+          fi
+          if [[ "$AMPHORA_ENABLED" == "true" ]]; then
+            echo "AMPHORA_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+            gh workflow run amphora-image-build.yml \
+              --repo stackhpc/stackhpc-kayobe-config --ref "$TARGET_BRANCH" \
+              -f runner_env="$RUNNER_ENV" -f create_skc_pr=false \
+              -f update_branch="$TARGET_BRANCH" || true
+          fi
       - name: Wait for independent artifact builds
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+          IPA_ENABLED: ${{ steps.components.outputs.ipa }}
+          HOST_ENABLED: ${{ steps.components.outputs.host }}
+          CONTAINERS_ENABLED: ${{ steps.components.outputs.containers }}
+          AMPHORA_ENABLED: ${{ steps.components.outputs.amphora }}
         run: |
           wait_for_run() {
             local workflow=$1
@@ -206,15 +250,19 @@ jobs:
             echo "Timed out waiting for $workflow"
             return 1
           }
-          wait_for_run ipa-image-build.yml "$IPA_STARTED"
-          wait_for_run overcloud-host-image-build.yml "$HOST_STARTED"
-          wait_for_run stackhpc-container-image-build.yml "$CONTAINER_STARTED"
-          wait_for_run amphora-image-build.yml "$AMPHORA_STARTED"
+          if [[ "$IPA_ENABLED" == "true" ]]; then wait_for_run ipa-image-build.yml "$IPA_STARTED" || true; fi
+          if [[ "$HOST_ENABLED" == "true" ]]; then wait_for_run overcloud-host-image-build.yml "$HOST_STARTED" || true; fi
+          if [[ "$CONTAINERS_ENABLED" == "true" ]]; then wait_for_run stackhpc-container-image-build.yml "$CONTAINER_STARTED" || true; fi
+          if [[ "$AMPHORA_ENABLED" == "true" ]]; then wait_for_run amphora-image-build.yml "$AMPHORA_STARTED" || true; fi
 
       - name: Wait for image tag updates
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+          IPA_ENABLED: ${{ steps.components.outputs.ipa }}
+          HOST_ENABLED: ${{ steps.components.outputs.host }}
+          AMPHORA_ENABLED: ${{ steps.components.outputs.amphora }}
         run: |
           wait_for_run() {
             local workflow=$1
@@ -233,11 +281,13 @@ jobs:
             echo "Timed out waiting for $workflow"
             return 1
           }
-          wait_for_run update-ipa-image-tags.yml "$IPA_STARTED"
-          wait_for_run update-overcloud-host-image-tags.yml "$HOST_STARTED"
-          wait_for_run update-amphora-image-tag.yml "$AMPHORA_STARTED"
+          if [[ "$IPA_ENABLED" == "true" ]]; then wait_for_run update-ipa-image-tags.yml "$IPA_STARTED" || true; fi
+          if [[ "$HOST_ENABLED" == "true" ]]; then wait_for_run update-overcloud-host-image-tags.yml "$HOST_STARTED" || true; fi
+          if [[ "$AMPHORA_ENABLED" == "true" ]]; then wait_for_run update-amphora-image-tag.yml "$AMPHORA_STARTED" || true; fi
 
       - name: Build OFED kernel modules
+        if: steps.components.outputs.ofed == 'true'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
@@ -263,6 +313,8 @@ jobs:
 
       - name: Update the OFED package snapshots
         id: ofed_package_update
+        if: steps.components.outputs.ofed == 'true'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
@@ -293,6 +345,7 @@ jobs:
 
       - name: Find OFED package snapshot artifact
         id: ofed_artifact
+        if: steps.components.outputs.ofed == 'true' && steps.ofed_package_update.outcome == 'success'
         env:
           GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
           RUN_ID: ${{ steps.ofed_package_update.outputs.run_id }}
@@ -313,6 +366,8 @@ jobs:
           path: package-update-artifact
 
       - name: Commit OFED package snapshots
+        if: steps.components.outputs.ofed == 'true'
+        continue-on-error: true
         env:
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
@@ -331,10 +386,12 @@ jobs:
           git push origin "HEAD:$TARGET_BRANCH"
 
       - name: Create or update the pull request
+        if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SOURCE_BRANCH: ${{ env.SOURCE_BRANCH }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+          COMPONENTS: ${{ env.COMPONENTS }}
         run: |
           pr_number=$(gh pr list \
             --repo stackhpc/stackhpc-kayobe-config \
@@ -346,13 +403,13 @@ jobs:
             gh pr edit "$pr_number" \
               --repo stackhpc/stackhpc-kayobe-config \
               --title "Bump all artifacts for $SOURCE_BRANCH" \
-              --body "Automated artifact refresh for $SOURCE_BRANCH. This PR updates package snapshots, IPA and overcloud host images, container images, Amphora, and OFED packages."
+              --body "Automated artifact refresh for $SOURCE_BRANCH. Components requested: $COMPONENTS. Re-run with resume=true and a narrower components list to retry failed components."
           else
             gh pr create \
               --repo stackhpc/stackhpc-kayobe-config \
               --base "$SOURCE_BRANCH" \
               --head "$TARGET_BRANCH" \
               --title "Bump all artifacts for $SOURCE_BRANCH" \
-              --body "Automated artifact refresh for $SOURCE_BRANCH. This PR updates package snapshots, IPA and overcloud host images, container images, Amphora, and OFED packages." \
+              --body "Automated artifact refresh for $SOURCE_BRANCH. Components requested: $COMPONENTS. Re-run with resume=true and a narrower components list to retry failed components." \
               --label automated
           fi
