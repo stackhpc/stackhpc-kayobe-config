@@ -21,6 +21,25 @@ on:
         description: Create a pull request for the changes
         type: boolean
         default: true
+  # Called by overcloud-host-image-build.yml, so that a failure to update the
+  # tags is reported as a failure of the image build workflow.
+  workflow_call:
+    inputs:
+      rocky10_tag:
+        type: string
+        required: false
+      rocky10_aarch64_tag:
+        type: string
+        required: false
+      ubuntu_noble_tag:
+        type: string
+        required: false
+      target_branch:
+        type: string
+        required: false
+      create_pr:
+        type: boolean
+        default: true
 
 jobs:
   propose_overcloud_host_image_tag_updates:
@@ -33,13 +52,22 @@ jobs:
     steps:
       - name: Validate inputs
         env:
+          CREATE_PR: ${{ inputs.create_pr }}
           TARGET_BRANCH: ${{ inputs.target_branch }}
           ROCKY10_TAG: ${{ inputs.rocky10_tag }}
           ROCKY10_AARCH64_TAG: ${{ inputs.rocky10_aarch64_tag }}
           UBUNTU_NOBLE_TAG: ${{ inputs.ubuntu_noble_tag }}
         run: |
           if [[ -n "$TARGET_BRANCH" && "$TARGET_BRANCH" =~ (^-|\.{2}|[^A-Za-z0-9._/-]) ]]; then
-            echo "Invalid target branch: $TARGET_BRANCH"
+            echo "::error::Invalid target branch: $TARGET_BRANCH"
+            exit 1
+          fi
+          if [[ -z "$TARGET_BRANCH" && "$CREATE_PR" != "true" ]]; then
+            echo "::error::Set target_branch or enable create_pr, otherwise the changes would be discarded"
+            exit 1
+          fi
+          if [[ -z "$ROCKY10_TAG$ROCKY10_AARCH64_TAG$UBUNTU_NOBLE_TAG" ]]; then
+            echo "::error::No image tags were provided"
             exit 1
           fi
           for tag in "$ROCKY10_TAG" "$ROCKY10_AARCH64_TAG" "$UBUNTU_NOBLE_TAG"; do
@@ -55,29 +83,29 @@ jobs:
           ref: ${{ inputs.target_branch || 'stackhpc/2026.1' }}
           path: ${{ github.workspace }}/src/kayobe-config
 
-      - name: Update Rocky 10 overcloud host image tag
+      - name: Update overcloud host image tags
         run: |
-          sed -i "/^stackhpc_rocky_10_overcloud_host_image_version:/s/.*/stackhpc_rocky_10_overcloud_host_image_version: $ROCKY10_TAG/" etc/kayobe/pulp-host-image-versions.yml
+          # update_tag VARIABLE TAG
+          # Set a tag, unless it is empty.
+          update_tag() {
+            if [[ -z "$2" ]]; then
+              return
+            fi
+            sed -i "s/^$1:.*/$1: $2/" etc/kayobe/pulp-host-image-versions.yml
+            # sed succeeds even if nothing matched, so check that the tag was set.
+            if ! grep -xF "$1: $2" etc/kayobe/pulp-host-image-versions.yml; then
+              echo "::error::Failed to set $1 in etc/kayobe/pulp-host-image-versions.yml"
+              exit 1
+            fi
+          }
+          update_tag stackhpc_rocky_10_overcloud_host_image_version "$ROCKY10_TAG"
+          update_tag stackhpc_rocky_10_overcloud_host_image_version_aarch64 "$ROCKY10_AARCH64_TAG"
+          update_tag stackhpc_ubuntu_noble_overcloud_host_image_version "$UBUNTU_NOBLE_TAG"
         working-directory: ${{ github.workspace }}/src/kayobe-config
         env:
           ROCKY10_TAG: ${{ inputs.rocky10_tag }}
-        if: "${{ inputs.rocky10_tag != '' }}"
-
-      - name: Update Rocky 10 aarch64 overcloud host image tag
-        run: |
-          sed -i "/^stackhpc_rocky_10_overcloud_host_image_version_aarch64:/s/.*/stackhpc_rocky_10_overcloud_host_image_version_aarch64: $ROCKY10_AARCH64_TAG/" etc/kayobe/pulp-host-image-versions.yml
-        working-directory: ${{ github.workspace }}/src/kayobe-config
-        env:
           ROCKY10_AARCH64_TAG: ${{ inputs.rocky10_aarch64_tag }}
-        if: "${{ inputs.rocky10_aarch64_tag != '' }}"
-
-      - name: Update Ubuntu Noble overcloud host image tag
-        run: |
-          sed -i "/^stackhpc_ubuntu_noble_overcloud_host_image_version:/s/.*/stackhpc_ubuntu_noble_overcloud_host_image_version: $UBUNTU_NOBLE_TAG/" etc/kayobe/pulp-host-image-versions.yml
-        working-directory: ${{ github.workspace }}/src/kayobe-config
-        env:
           UBUNTU_NOBLE_TAG: ${{ inputs.ubuntu_noble_tag }}
-        if: "${{ inputs.ubuntu_noble_tag != '' }}"
 
       - name: Commit changes directly to the target branch
         if: inputs.target_branch != '' && !inputs.create_pr
@@ -87,16 +115,23 @@ jobs:
           git config user.name "stackhpc-ci"
           git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
           git add etc/kayobe/pulp-host-image-versions.yml
-          if ! git diff --cached --quiet; then
-            git commit -m "Bump overcloud host image tags"
+          if git diff --cached --quiet; then
+            echo "::notice::The overcloud host image tags on $TARGET_BRANCH are already up to date"
+            exit 0
           fi
+          git commit -m "Bump overcloud host image tags"
+          # Other artifact builds may push to the same branch concurrently.
           for attempt in $(seq 1 5); do
-            git fetch origin "$TARGET_BRANCH"
-            git rebase "origin/$TARGET_BRANCH" &&
-              git push origin "HEAD:$TARGET_BRANCH" && exit 0
-            git rebase --abort || true
-            sleep 10
+            if git fetch origin "$TARGET_BRANCH" &&
+                git rebase "origin/$TARGET_BRANCH" &&
+                git push origin "HEAD:refs/heads/$TARGET_BRANCH"; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "Attempt $attempt to push to $TARGET_BRANCH failed"
+            sleep $((attempt * 10))
           done
+          echo "::error::Failed to push host image tags to $TARGET_BRANCH"
           exit 1
         working-directory: ${{ github.workspace }}/src/kayobe-config
 

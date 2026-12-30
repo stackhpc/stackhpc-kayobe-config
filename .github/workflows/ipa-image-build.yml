@@ -36,6 +36,12 @@ on:
       OS_APPLICATION_CREDENTIAL_SECRET:
         required: true
 
+# Do not run overlapping builds that update the same branch. Runs that do not
+# update a branch each have their own group, so are not affected.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.update_branch || github.run_id }}
+  cancel-in-progress: false
+
 env:
   ANSIBLE_FORCE_COLOR: True
   KAYOBE_ENVIRONMENT: ci-builder
@@ -660,31 +666,25 @@ jobs:
 
   update-ipa-image-tags:
     name: Update IPA image tags
-    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && inputs.update_branch != ''
+    # Build jobs for distributions that were not selected are skipped. They are
+    # also skipped if there is no tag, in which case there is nothing to update.
+    if: >-
+      !cancelled() &&
+      needs.create-tag.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      inputs.update_branch != ''
     needs:
       - create-tag
       - ipa-image-build
       - ipa-image-build-aarch64
-    runs-on: ubuntu-latest
     permissions:
-      actions: write
-    steps:
-      - name: Trigger IPA image tag update
-        run: |
-          gh workflow run \
-          update-ipa-image-tags.yml \
-          --repo stackhpc/stackhpc-kayobe-config \
-          --ref "$BRANCH_NAME" \
-          $(if [[ "${{ inputs.rocky10 }}" == "true" ]]; then echo "-f rocky10_tag=${{ needs.create-tag.outputs.ipa_image_tag }}"; fi) \
-          $(if [[ "${{ inputs.rocky10-aarch64 }}" == "true" ]]; then echo "-f rocky10_aarch64_tag=${{ needs.create-tag.outputs.ipa_image_tag }}"; fi) \
-          $(if [[ "${{ inputs.ubuntu-noble }}" == "true" ]]; then echo "-f ubuntu_noble_tag=${{ needs.create-tag.outputs.ipa_image_tag }}"; fi) \
-          -f target_branch="$UPDATE_BRANCH" \
-          -f create_pr=false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
-          UPDATE_BRANCH: ${{ inputs.update_branch }}
-
-      - name: Display link to update IPA image tags workflow
-        run: |
-          echo "::notice::IPA image tag update workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/update-ipa-image-tags.yml"
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/update-ipa-image-tags.yml
+    with:
+      rocky10_tag: ${{ inputs.rocky10 && needs.create-tag.outputs.ipa_image_tag || '' }}
+      rocky10_aarch64_tag: ${{ inputs.rocky10-aarch64 && needs.create-tag.outputs.ipa_image_tag || '' }}
+      ubuntu_noble_tag: ${{ inputs.ubuntu-noble && needs.create-tag.outputs.ipa_image_tag || '' }}
+      target_branch: ${{ inputs.update_branch }}
+      create_pr: false

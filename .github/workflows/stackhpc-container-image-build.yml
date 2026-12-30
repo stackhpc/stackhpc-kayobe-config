@@ -55,6 +55,12 @@ on:
         type: string
         required: false
 
+# Do not run overlapping builds that update the same branch. Runs that do not
+# update a branch each have their own group, so are not affected.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.update_branch || github.run_id }}
+  cancel-in-progress: false
+
 env:
   ANSIBLE_FORCE_COLOR: True
 jobs:
@@ -78,6 +84,26 @@ jobs:
             echo "At least one of overcloud or seed must be selected"
             exit 1
           fi
+          if [[ -n "$UPDATE_BRANCH" ]]; then
+            if [[ "$UPDATE_BRANCH" =~ (^-|\.{2}|[^A-Za-z0-9._/-]) ]]; then
+              echo "::error::Invalid update branch: $UPDATE_BRANCH"
+              exit 1
+            fi
+            # The tags in kolla-image-tags.yml apply to all images, so they must
+            # not be changed to a tag that only exists for some of them.
+            if [[ -n "$REGEXES" ]]; then
+              echo "::error::update_branch cannot be used with regexes, since only some images would have the new tag"
+              exit 1
+            fi
+            if [[ "$PUSH" != "true" ]]; then
+              echo "::error::update_branch requires push to be enabled"
+              exit 1
+            fi
+          fi
+        env:
+          PUSH: ${{ inputs.push }}
+          REGEXES: ${{ inputs.regexes }}
+          UPDATE_BRANCH: ${{ inputs.update_branch }}
 
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -418,13 +444,10 @@ jobs:
     if: github.repository == 'stackhpc/stackhpc-kayobe-config' && inputs.push && !cancelled()
     runs-on: ubuntu-latest
     permissions: {}
-    outputs:
-      run_id: ${{ steps.sync.outputs.run_id }}
     steps:
       # NOTE(mgoddard): Trigger another CI workflow in the
       # stackhpc-release-train repository.
       - name: Trigger and wait for container image repository sync
-        id: sync
         env:
           GITHUB_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
           REGEXES: ${{ inputs.regexes }}
@@ -434,33 +457,43 @@ jobs:
           if [[ -n "$filter" && "$SEED" == 'true' ]]; then
             filter="$filter bifrost"
           fi
-          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          gh workflow run \
-          container-sync.yml \
-          --repo stackhpc/stackhpc-release-train \
-          --ref main \
-          -f filter="$filter" \
-          -f sync-old-images=false
-          for attempt in $(seq 1 60); do
-            run_id=$(gh run list \
-              --repo stackhpc/stackhpc-release-train \
-              --workflow container-sync.yml \
-              --event workflow_dispatch \
-              --limit 20 \
-              --json databaseId,createdAt \
-              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
-            if [[ -n "$run_id" ]]; then
-              echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
-              gh run watch "$run_id" --repo stackhpc/stackhpc-release-train --exit-status
-              exit 0
+          repo=stackhpc/stackhpc-release-train
+          # Ask for the ID of the new run in the response, rather than guessing
+          # which run is ours from its creation time.
+          payload=$(jq -n --arg filter "$filter" \
+            '{ref: "main", return_run_details: true, inputs: {filter: $filter, "sync-old-images": "false"}}')
+          # NOTE: The API version is pinned, since the behaviour of
+          # return_run_details depends on it.
+          if ! response=$(gh api --method POST \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "repos/$repo/actions/workflows/container-sync.yml/dispatches" \
+              --input - <<< "$payload"); then
+            echo "::error::Failed to dispatch container-sync.yml: $response"
+            exit 1
+          fi
+          run_id=$(jq -r '.workflow_run_id // empty' <<< "$response")
+          if [[ ! "$run_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::container-sync.yml was dispatched but GitHub did not return a run ID"
+            exit 1
+          fi
+          echo "::notice::Container image repository sync: https://github.com/$repo/actions/runs/$run_id"
+          errors=0
+          while true; do
+            sleep 60
+            if state=$(gh api "repos/$repo/actions/runs/$run_id" \
+                --jq '.status + " " + (.conclusion // "")'); then
+              errors=0
+              if [[ "$state" == "completed success" ]]; then
+                exit 0
+              elif [[ "$state" == completed* ]]; then
+                echo "::error::Container image repository sync finished with: ${state#completed }"
+                exit 1
+              fi
+            elif (( ++errors >= 10 )); then
+              echo "::error::Unable to query the container image repository sync"
+              exit 1
             fi
-            sleep 10
           done
-          echo "Timed out waiting for the container image repository sync"
-          exit 1
-      - name: Display link to container image repository sync workflows
-        run: |
-          echo "::notice Container image repository sync workflows: https://github.com/stackhpc/stackhpc-release-train/actions/workflows/container-sync.yml"
 
   update-kolla-image-tags:
     name: Update Kolla image tags
@@ -469,7 +502,17 @@ jobs:
       - container-image-build
       - create-manifests
       - trigger-image-sync
-    if: github.repository == 'stackhpc/stackhpc-kayobe-config' && inputs.update_branch != '' && needs.container-image-build.result == 'success' && needs.create-manifests.result == 'success' && needs.trigger-image-sync.result == 'success'
+    # NOTE: Only update the tags after a full build in which every image was
+    # built, pushed and synced. Manifests are only created for Rocky Linux.
+    if: >-
+      !cancelled() &&
+      github.repository == 'stackhpc/stackhpc-kayobe-config' &&
+      inputs.update_branch != '' &&
+      inputs.regexes == '' &&
+      needs.generate-tag.result == 'success' &&
+      needs.container-image-build.result == 'success' &&
+      (needs.create-manifests.result == 'success' || !inputs.rocky-linux-10) &&
+      needs.trigger-image-sync.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -491,30 +534,48 @@ jobs:
         run: |
           rocky_tag="${OPENSTACK_RELEASE}-rocky-10-${IMAGE_TAG}"
           ubuntu_tag="${OPENSTACK_RELEASE}-ubuntu-noble-${IMAGE_TAG}"
+          # update_tag SECTION DISTRO TAG
+          update_tag() {
+            sed -i "/^  $1:/,/^  [^ ]/ s|^    $2:.*|    $2: $3|" etc/kayobe/kolla-image-tags.yml
+            # sed succeeds even if nothing matched, so check that the tag was set.
+            if ! awk -v section="  $1:" -v tag="    $2: $3" '
+                /^  [^ ]/ { current = $0 }
+                current == section && $0 == tag { found = 1 }
+                END { exit !found }' etc/kayobe/kolla-image-tags.yml; then
+              echo "::error::Failed to set the $1 tag for $2 in etc/kayobe/kolla-image-tags.yml"
+              exit 1
+            fi
+          }
           if [[ "$UPDATE_OVERCLOUD_TAGS" == "true" && "$UPDATE_ROCKY_TAGS" == "true" ]]; then
-            sed -i "/^  openstack:/,/^  bifrost:/ {
-              /^    rocky-10:/s|.*|    rocky-10: ${rocky_tag}|
-            }" etc/kayobe/kolla-image-tags.yml
+            update_tag openstack rocky-10 "$rocky_tag"
           fi
           if [[ "$UPDATE_OVERCLOUD_TAGS" == "true" && "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
-            sed -i "/^  openstack:/,/^  bifrost:/ {
-              /^    ubuntu-noble:/s|.*|    ubuntu-noble: ${ubuntu_tag}|
-            }" etc/kayobe/kolla-image-tags.yml
+            update_tag openstack ubuntu-noble "$ubuntu_tag"
           fi
           if [[ "$UPDATE_SEED_TAGS" == "true" && "$UPDATE_ROCKY_TAGS" == "true" ]]; then
-            sed -i "/^  bifrost:/,/^$/ {
-              /^    rocky-10:/s|.*|    rocky-10: ${rocky_tag}|
-            }" etc/kayobe/kolla-image-tags.yml
+            update_tag bifrost rocky-10 "$rocky_tag"
           fi
           if [[ "$UPDATE_SEED_TAGS" == "true" && "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
-            sed -i "/^  bifrost:/,/^$/ {
-              /^    ubuntu-noble:/s|.*|    ubuntu-noble: ${ubuntu_tag}|
-            }" etc/kayobe/kolla-image-tags.yml
+            update_tag bifrost ubuntu-noble "$ubuntu_tag"
           fi
           git config user.name "stackhpc-ci"
           git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
           git add etc/kayobe/kolla-image-tags.yml
-          if ! git diff --cached --quiet; then
-            git commit -m "Bump Kolla image tags"
-            git push origin "HEAD:$UPDATE_BRANCH"
+          if git diff --cached --quiet; then
+            echo "::error::No tags were changed in etc/kayobe/kolla-image-tags.yml"
+            exit 1
           fi
+          git commit -m "Bump Kolla image tags"
+          # Other artifact builds may push to the same branch concurrently.
+          for attempt in $(seq 1 5); do
+            if git fetch origin "$UPDATE_BRANCH" &&
+                git rebase "origin/$UPDATE_BRANCH" &&
+                git push origin "HEAD:refs/heads/$UPDATE_BRANCH"; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "Attempt $attempt to push to $UPDATE_BRANCH failed"
+            sleep $((attempt * 10))
+          done
+          echo "::error::Failed to push Kolla image tags to $UPDATE_BRANCH"
+          exit 1

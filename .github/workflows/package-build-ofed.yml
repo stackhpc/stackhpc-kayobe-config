@@ -23,6 +23,12 @@ on:
       OS_APPLICATION_CREDENTIAL_SECRET:
         required: true
 
+# Do not run overlapping builds that update the same branch. Runs that do not
+# update a branch each have their own group, so are not affected.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.update_branch || github.run_id }}
+  cancel-in-progress: false
+
 env:
   ANSIBLE_FORCE_COLOR: True
   KAYOBE_ENVIRONMENT: ci-doca-builder
@@ -84,8 +90,7 @@ jobs:
     needs:
       - runner-selection
       - workflow-setup
-    permissions:
-      contents: write
+    permissions: {}
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.workflow-setup.outputs.matrix) }}
@@ -294,7 +299,6 @@ jobs:
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
 
       - name: Get the running kernel version
-        id: kernel
         run: |
           source venvs/kayobe/bin/activate &&
           source src/kayobe-config/kayobe-env --environment ci-doca-builder &&
@@ -303,9 +307,16 @@ jobs:
             tail -1 > kernel-version
           test -s kernel-version
           kernel_version=$(sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)-/\1./; s/\.(x86_64|aarch64)$//; s/_/./g' kernel-version)
-          echo "kernel_version=$kernel_version" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "$kernel_version" > "kernel-version-${{ matrix.distro.arch }}"
+          echo "Detected kernel version: $kernel_version"
         env:
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
+
+      - name: Save the running kernel version
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: kernel-version-${{ matrix.distro.arch }}
+          path: kernel-version-${{ matrix.distro.arch }}
 
       - name: Run OFED builder playbook
         continue-on-error: true
@@ -339,34 +350,6 @@ jobs:
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: steps.build.outcome == 'success'
 
-      - name: Update the OFED kernel version
-        if: inputs.update_branch != '' && matrix.distro.arch == 'x86_64' && steps.build.outcome == 'success'
-        env:
-          UPDATE_BRANCH: ${{ inputs.update_branch }}
-        run: |
-          if [[ "$UPDATE_BRANCH" =~ (^-|\.{2}|[^A-Za-z0-9._/-]) ]]; then
-            echo "Invalid update branch: $UPDATE_BRANCH"
-            exit 1
-          fi
-          kernel_version="${{ steps.kernel.outputs.kernel_version }}"
-          minor=$(printf '%s\n' "$kernel_version" | sed -E 's/.*(el10\.[0-9]+)$/\1/')
-          sed -i "/\"${minor#el}\":/s/: .*/: ${kernel_version}/" etc/kayobe/ofed.yml
-          git config user.name "stackhpc-ci"
-          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
-          git add etc/kayobe/ofed.yml
-          if ! git diff --cached --quiet; then
-            git commit -m "Update OFED kernel version"
-          fi
-          for attempt in $(seq 1 5); do
-            git fetch origin "$UPDATE_BRANCH"
-            git rebase "origin/$UPDATE_BRANCH" &&
-              git push origin "HEAD:$UPDATE_BRANCH" && exit 0
-            git rebase --abort || true
-            sleep 10
-          done
-          exit 1
-        working-directory: ${{ github.workspace }}/src/kayobe-config
-
       - name: Destroy
         run: terraform destroy -auto-approve -lock-timeout=300s
         working-directory: ${{ github.workspace }}/src/kayobe-config/terraform/aio
@@ -375,3 +358,112 @@ jobs:
           OS_APPLICATION_CREDENTIAL_ID: ${{ secrets.OS_APPLICATION_CREDENTIAL_ID }}
           OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APPLICATION_CREDENTIAL_SECRET }}
         if: always()
+
+  # NOTE: This is separate from the build job so that the self-hosted builders
+  # are not given write access to the repository. It only runs when the modules
+  # were built and uploaded for all architectures.
+  update-ofed-kernel-version:
+    name: Update the OFED kernel version
+    needs:
+      - overcloud-ofed-packages
+      - workflow-setup
+    if: inputs.update_branch != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout target branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.update_branch }}
+
+      - name: Download the kernel versions
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: kernel-version-*
+          merge-multiple: true
+          path: kernel-versions
+
+      - name: Validate inputs
+        id: validate
+        env:
+          UPDATE_BRANCH: ${{ inputs.update_branch }}
+        run: |
+          x86_64=$(cat kernel-versions/kernel-version-x86_64)
+          aarch64=$(cat kernel-versions/kernel-version-aarch64)
+          if [[ "$UPDATE_BRANCH" =~ (^-|\.{2}|[^A-Za-z0-9._/-]) ]]; then
+            echo "::error::Invalid update branch: $UPDATE_BRANCH"
+            exit 1
+          fi
+          # stackhpc_doca_kernel_version_matrix has a single kernel version for
+          # each release, which is used on all architectures.
+          if [[ "$x86_64" != "$aarch64" ]]; then
+            echo "::error::The modules were built for different kernels on x86_64 ($x86_64) and aarch64 ($aarch64), so etc/kayobe/ofed.yml was not updated. Check that the package snapshots for both architectures provide the same kernel, then retry."
+            exit 1
+          fi
+          if [[ ! "$x86_64" =~ ^[0-9][A-Za-z0-9.]*\.el[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected kernel version: '$x86_64'"
+            exit 1
+          fi
+          echo "kernel_version=$x86_64" >> "$GITHUB_OUTPUT"
+
+      - name: Update the OFED kernel version
+        env:
+          OFED_TAG: ${{ needs.workflow-setup.outputs.ofed_tag }}
+          KERNEL_VERSION: ${{ steps.validate.outputs.kernel_version }}
+          UPDATE_BRANCH: ${{ inputs.update_branch }}
+        run: |
+          # E.g. 6.12.0.264.24.1.el10.3 -> 10.3
+          release=${KERNEL_VERSION##*.el}
+          # NOTE: The same release keys are used in
+          # stackhpc_pulp_doca_version_matrix, so only edit the kernel matrix.
+          sed -i -E "/^stackhpc_doca_kernel_version_matrix:/,/^$/ s/^( *\"${release//./[.]}\":) .*/\1 $KERNEL_VERSION/" etc/kayobe/ofed.yml
+          if ! grep -qF "\"$release\": $KERNEL_VERSION" etc/kayobe/ofed.yml; then
+            echo "::error::No entry for $release in stackhpc_doca_kernel_version_matrix in etc/kayobe/ofed.yml. Add one, then retry."
+            exit 1
+          fi
+          doca=$(awk -v release="$release" '
+            /^stackhpc_pulp_doca_version_matrix:/ { in_matrix=1; next }
+            in_matrix && /^[^[:space:]]/ { in_matrix=0 }
+            in_matrix && $1 == "\"" release "\":" {
+              gsub(/["\047]/, "", $2)
+              print $2
+              exit
+            }
+          ' etc/kayobe/ofed.yml)
+          if [[ -z "$doca" ]]; then
+            doca=$(sed -nE "s/.*default\\('([^']+)'\\).*/\\1/p" etc/kayobe/ofed.yml | head -1)
+          fi
+          if [[ -z "$doca" ]]; then
+            echo "::error::Unable to determine the DOCA version for Rocky $release"
+            exit 1
+          fi
+          prefix="stackhpc_pulp_repo_doca_${doca//./_}_rhel${release//./_}_modules"
+          for variable in "${prefix}_version" "${prefix}_aarch64_version"; do
+            sed -i -E "s/^(${variable}:).*/\\1 $OFED_TAG/" etc/kayobe/pulp-repo-versions.yml
+            if ! grep -qF "$variable: $OFED_TAG" etc/kayobe/pulp-repo-versions.yml; then
+              echo "::error::No $variable entry was found in etc/kayobe/pulp-repo-versions.yml"
+              exit 1
+            fi
+          done
+          git config user.name "stackhpc-ci"
+          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
+          git add etc/kayobe/ofed.yml etc/kayobe/pulp-repo-versions.yml
+          if git diff --cached --quiet; then
+            echo "::notice::The OFED kernel version for $release is already $KERNEL_VERSION"
+            exit 0
+          fi
+          git commit -m "Update OFED kernel version"
+          # Other artifact builds may push to the same branch concurrently.
+          for attempt in $(seq 1 5); do
+            if git fetch origin "$UPDATE_BRANCH" &&
+                git rebase "origin/$UPDATE_BRANCH" &&
+                git push origin "HEAD:refs/heads/$UPDATE_BRANCH"; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "Attempt $attempt to push to $UPDATE_BRANCH failed"
+            sleep $((attempt * 10))
+          done
+          echo "::error::Failed to push the OFED kernel version to $UPDATE_BRANCH"
+          exit 1
