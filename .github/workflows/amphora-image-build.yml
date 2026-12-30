@@ -15,6 +15,10 @@ on:
         type: boolean
         required: false
         default: true
+      update_branch:
+        description: Branch on which to update the built image tag
+        type: string
+        required: false
     secrets:
       KAYOBE_VAULT_PASSWORD_CI_BUILDER:
         required: true
@@ -287,14 +291,16 @@ jobs:
           update-amphora-image-tag.yml \
           --repo stackhpc/stackhpc-kayobe-config \
           --ref "$BRANCH_NAME" \
-          -f amphora_tag="$AMPHORA_TAG"
+          -f amphora_tag="$AMPHORA_TAG" \
+          $(if [[ -n "$UPDATE_BRANCH" ]]; then echo "-f target_branch=$UPDATE_BRANCH -f create_pr=false"; fi)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
           AMPHORA_TAG: ${{ steps.image_tag.outputs.image_tag }}
-        if: ${{ inputs.create_skc_pr && steps.build_amphora.outcome == 'success' }}
+          UPDATE_BRANCH: ${{ inputs.update_branch }}
+        if: ${{ (inputs.create_skc_pr || inputs.update_branch != '') && steps.build_amphora.outcome == 'success' }}
 
       - name: Display link to Amphora image tag update workflow
         run: |
           echo "::notice Amphora image tag update workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/update-amphora-image-tag.yml"
-        if: ${{ inputs.create_skc_pr && steps.build_amphora.outcome == 'success' }}
+        if: ${{ (inputs.create_skc_pr || inputs.update_branch != '') && steps.build_amphora.outcome == 'success' }}

@@ -50,6 +50,10 @@ on:
         options:
           - SMS Lab
           - Leafcloud
+      update_branch:
+        description: Branch on which to update the built image tags
+        type: string
+        required: false
 
 env:
   ANSIBLE_FORCE_COLOR: True
@@ -414,24 +418,103 @@ jobs:
     if: github.repository == 'stackhpc/stackhpc-kayobe-config' && inputs.push && !cancelled()
     runs-on: ubuntu-latest
     permissions: {}
+    outputs:
+      run_id: ${{ steps.sync.outputs.run_id }}
     steps:
       # NOTE(mgoddard): Trigger another CI workflow in the
       # stackhpc-release-train repository.
-      - name: Trigger container image repository sync
+      - name: Trigger and wait for container image repository sync
+        id: sync
+        env:
+          GITHUB_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+          REGEXES: ${{ inputs.regexes }}
+          SEED: ${{ inputs.seed }}
         run: |
-          filter='${{ inputs.regexes }}'
-          if [[ -n $filter ]] && [[ ${{ inputs.seed }} == 'true' ]]; then
+          filter="$REGEXES"
+          if [[ -n "$filter" && "$SEED" == 'true' ]]; then
             filter="$filter bifrost"
           fi
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run \
           container-sync.yml \
           --repo stackhpc/stackhpc-release-train \
           --ref main \
           -f filter="$filter" \
           -f sync-old-images=false
-        env:
-          GITHUB_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
-
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list \
+              --repo stackhpc/stackhpc-release-train \
+              --workflow container-sync.yml \
+              --event workflow_dispatch \
+              --limit 20 \
+              --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+              echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+              gh run watch "$run_id" --repo stackhpc/stackhpc-release-train --exit-status
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for the container image repository sync"
+          exit 1
       - name: Display link to container image repository sync workflows
         run: |
           echo "::notice Container image repository sync workflows: https://github.com/stackhpc/stackhpc-release-train/actions/workflows/container-sync.yml"
+
+  update-kolla-image-tags:
+    name: Update Kolla image tags
+    needs:
+      - generate-tag
+      - container-image-build
+      - create-manifests
+      - trigger-image-sync
+    if: github.repository == 'stackhpc/stackhpc-kayobe-config' && inputs.update_branch != '' && needs.container-image-build.result == 'success' && needs.create-manifests.result == 'success' && needs.trigger-image-sync.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout target branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.update_branch }}
+
+      - name: Update Kolla image tags
+        env:
+          IMAGE_TAG: ${{ needs.generate-tag.outputs.datetime_tag }}
+          OPENSTACK_RELEASE: ${{ needs.generate-tag.outputs.openstack_release }}
+          UPDATE_SEED_TAGS: ${{ inputs.seed }}
+          UPDATE_OVERCLOUD_TAGS: ${{ inputs.overcloud }}
+          UPDATE_ROCKY_TAGS: ${{ inputs.rocky-linux-10 }}
+          UPDATE_UBUNTU_TAGS: ${{ inputs.ubuntu-noble }}
+          UPDATE_BRANCH: ${{ inputs.update_branch }}
+        run: |
+          rocky_tag="${OPENSTACK_RELEASE}-rocky-10-${IMAGE_TAG}"
+          ubuntu_tag="${OPENSTACK_RELEASE}-ubuntu-noble-${IMAGE_TAG}"
+          if [[ "$UPDATE_OVERCLOUD_TAGS" == "true" && "$UPDATE_ROCKY_TAGS" == "true" ]]; then
+            sed -i "/^  openstack:/,/^  bifrost:/ {
+              /^    rocky-10:/s|.*|    rocky-10: ${rocky_tag}|
+            }" etc/kayobe/kolla-image-tags.yml
+          fi
+          if [[ "$UPDATE_OVERCLOUD_TAGS" == "true" && "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
+            sed -i "/^  openstack:/,/^  bifrost:/ {
+              /^    ubuntu-noble:/s|.*|    ubuntu-noble: ${ubuntu_tag}|
+            }" etc/kayobe/kolla-image-tags.yml
+          fi
+          if [[ "$UPDATE_SEED_TAGS" == "true" && "$UPDATE_ROCKY_TAGS" == "true" ]]; then
+            sed -i "/^  bifrost:/,/^$/ {
+              /^    rocky-10:/s|.*|    rocky-10: ${rocky_tag}|
+            }" etc/kayobe/kolla-image-tags.yml
+          fi
+          if [[ "$UPDATE_SEED_TAGS" == "true" && "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
+            sed -i "/^  bifrost:/,/^$/ {
+              /^    ubuntu-noble:/s|.*|    ubuntu-noble: ${ubuntu_tag}|
+            }" etc/kayobe/kolla-image-tags.yml
+          fi
+          git config user.name "stackhpc-ci"
+          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
+          git add etc/kayobe/kolla-image-tags.yml
+          if ! git diff --cached --quiet; then
+            git commit -m "Bump Kolla image tags"
+            git push origin "HEAD:$UPDATE_BRANCH"
+          fi

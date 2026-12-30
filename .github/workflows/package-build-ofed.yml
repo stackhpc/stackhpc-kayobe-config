@@ -9,6 +9,10 @@ on:
         description: Build Rocky Linux 10
         type: boolean
         default: true
+      update_branch:
+        description: Branch on which to update the OFED kernel version
+        type: string
+        required: false
     secrets:
       KAYOBE_VAULT_PASSWORD_CI_BUILDER:
         required: true
@@ -80,7 +84,8 @@ jobs:
     needs:
       - runner-selection
       - workflow-setup
-    permissions: {}
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix: ${{ fromJson(needs.workflow-setup.outputs.matrix) }}
@@ -288,6 +293,20 @@ jobs:
         env:
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
 
+      - name: Get the running kernel version
+        id: kernel
+        run: |
+          source venvs/kayobe/bin/activate &&
+          source src/kayobe-config/kayobe-env --environment ci-doca-builder &&
+          kayobe seed host command run --command "uname -r" --show-output |
+            grep -Eo '[0-9]+\.[0-9]+\.[0-9]+-[^[:space:]]+\.(x86_64|aarch64)' |
+            tail -1 > kernel-version
+          test -s kernel-version
+          kernel_version=$(sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)-/\1./; s/\.(x86_64|aarch64)$//; s/_/./g' kernel-version)
+          echo "kernel_version=$kernel_version" >> "$GITHUB_OUTPUT"
+        env:
+          KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
+
       - name: Run OFED builder playbook
         continue-on-error: true
         id: build
@@ -319,6 +338,34 @@ jobs:
         env:
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: steps.build.outcome == 'success'
+
+      - name: Update the OFED kernel version
+        if: inputs.update_branch != '' && matrix.distro.arch == 'x86_64' && steps.build.outcome == 'success'
+        env:
+          UPDATE_BRANCH: ${{ inputs.update_branch }}
+        run: |
+          if [[ "$UPDATE_BRANCH" =~ (^-|\.{2}|[^A-Za-z0-9._/-]) ]]; then
+            echo "Invalid update branch: $UPDATE_BRANCH"
+            exit 1
+          fi
+          kernel_version="${{ steps.kernel.outputs.kernel_version }}"
+          minor=$(printf '%s\n' "$kernel_version" | sed -E 's/.*(el10\.[0-9]+)$/\1/')
+          sed -i "/\"${minor#el}\":/s/: .*/: ${kernel_version}/" etc/kayobe/ofed.yml
+          git config user.name "stackhpc-ci"
+          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
+          git add etc/kayobe/ofed.yml
+          if ! git diff --cached --quiet; then
+            git commit -m "Update OFED kernel version"
+          fi
+          for attempt in $(seq 1 5); do
+            git fetch origin "$UPDATE_BRANCH"
+            git rebase "origin/$UPDATE_BRANCH" &&
+              git push origin "HEAD:$UPDATE_BRANCH" && exit 0
+            git rebase --abort || true
+            sleep 10
+          done
+          exit 1
+        working-directory: ${{ github.workspace }}/src/kayobe-config
 
       - name: Destroy
         run: terraform destroy -auto-approve -lock-timeout=300s

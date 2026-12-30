@@ -1,0 +1,429 @@
+name: Bump all artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_branch:
+        description: Branch to use as the starting point
+        type: string
+        required: true
+        default: stackhpc/2026.1
+      target_branch:
+        description: New branch to create and update
+        type: string
+        required: true
+      runner_env:
+        description: Cloud to use for image builds
+        type: choice
+        default: SMS Lab
+        options:
+          - SMS Lab
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: bump-all-artifacts
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Bump all artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install --yes gh git unzip
+
+      - name: Checkout the source branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.source_branch }}
+          fetch-depth: 0
+
+      - name: Create the target branch
+        env:
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          case "$TARGET_BRANCH" in
+            ''|-*|*' '*|*'..'*|*[!A-Za-z0-9._/-]*)
+              echo "Invalid target branch: $TARGET_BRANCH"
+              exit 1
+              ;;
+          esac
+          if git ls-remote --exit-code --heads origin "$TARGET_BRANCH" >/dev/null 2>&1; then
+            echo "Target branch already exists: $TARGET_BRANCH"
+            exit 1
+          fi
+          git switch -c "$TARGET_BRANCH"
+          git push origin "HEAD:$TARGET_BRANCH"
+
+      - name: Update package repository snapshots
+        id: package_update
+        env:
+          GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run package-update-kayobe.yml \
+            --repo stackhpc/stackhpc-release-train \
+            --ref main \
+            -f kayobe_config_branch="$TARGET_BRANCH"
+
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list \
+              --repo stackhpc/stackhpc-release-train \
+              --workflow package-update-kayobe.yml \
+              --event workflow_dispatch \
+              --limit 20 \
+              --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+                echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+              gh run watch "$run_id" --repo stackhpc/stackhpc-release-train --exit-status
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for package-update-kayobe.yml"
+          exit 1
+
+      - name: Find package repository snapshot artifact
+        id: package_artifact
+        env:
+          GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+          RUN_ID: ${{ steps.package_update.outputs.run_id }}
+        run: |
+          artifact_id=$(gh api \
+            "/repos/stackhpc/stackhpc-release-train/actions/runs/$RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name == "pulp-repo-versions.yml") | .id' | head -1)
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download package repository snapshots
+        if: steps.package_artifact.outputs.artifact_id != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          github-token: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+          repository: stackhpc/stackhpc-release-train
+          run-id: ${{ steps.package_update.outputs.run_id }}
+          artifact-ids: ${{ steps.package_artifact.outputs.artifact_id }}
+          path: package-update-artifact
+
+      - name: Commit package repository snapshots
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          snapshot=$(find package-update-artifact -type f -name pulp-repo-versions.yml -print -quit || true)
+          if [[ -z "$snapshot" ]]; then
+            echo "No package snapshot changes were produced"
+            exit 0
+          fi
+          cp "$snapshot" etc/kayobe/pulp-repo-versions.yml
+          git config user.name "stackhpc-ci"
+          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
+          git add etc/kayobe/pulp-repo-versions.yml
+          git commit -m "Bump Pulp repository snapshots"
+          git push origin "HEAD:$TARGET_BRANCH"
+
+      - name: Build IPA and deployment images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          RUNNER_ENV: ${{ inputs.runner_env }}
+        run: |
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "IPA_STARTED=$started" >> "$GITHUB_ENV"
+          gh workflow run ipa-image-build.yml \
+            --repo stackhpc/stackhpc-kayobe-config \
+            --ref "$TARGET_BRANCH" \
+            -f rocky10=true \
+            -f rocky10-aarch64=true \
+            -f ubuntu-noble=true \
+            -f runner_env="$RUNNER_ENV" \
+            -f update_branch="$TARGET_BRANCH"
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
+              --workflow ipa-image-build.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
+              --limit 20 --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+              break
+            fi
+            sleep 10
+          done
+          test -n "${run_id:-}"
+
+      - name: Wait for IPA tag updates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          sleep 10
+          for attempt in $(seq 1 60); do
+            mapfile -t run_ids < <(gh run list --repo stackhpc/stackhpc-kayobe-config \
+              --workflow update-ipa-image-tags.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
+              --limit 20 --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$IPA_STARTED\")] | .[].databaseId")
+            if [[ "${#run_ids[@]}" -gt 0 ]]; then
+              for run_id in "${run_ids[@]}"; do
+                gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+              done
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for IPA tag updates"
+          exit 1
+
+      - name: Build overcloud host images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          RUNNER_ENV: ${{ inputs.runner_env }}
+        run: |
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "HOST_STARTED=$started" >> "$GITHUB_ENV"
+          gh workflow run overcloud-host-image-build.yml \
+            --repo stackhpc/stackhpc-kayobe-config \
+            --ref "$TARGET_BRANCH" \
+            -f rocky10=true \
+            -f rocky10-aarch64=true \
+            -f ubuntu-noble=true \
+            -f runner_env="$RUNNER_ENV" \
+            -f create_skc_pr=false \
+            -f update_branch="$TARGET_BRANCH"
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
+              --workflow overcloud-host-image-build.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
+              --limit 20 --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+              break
+            fi
+            sleep 10
+          done
+          test -n "${run_id:-}"
+
+      - name: Wait for overcloud host image tag updates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          sleep 10
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
+              --workflow update-overcloud-host-image-tags.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
+              --limit 20 --json databaseId,status,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$HOST_STARTED\" and .status == \"completed\")] | .[0].databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for overcloud host image tag updates"
+          exit 1
+
+      - name: Build container images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          RUNNER_ENV: ${{ inputs.runner_env }}
+        run: |
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run stackhpc-container-image-build.yml \
+            --repo stackhpc/stackhpc-kayobe-config \
+            --ref "$TARGET_BRANCH" \
+            -f overcloud=true \
+            -f seed=true \
+            -f rocky-linux-10=true \
+            -f ubuntu-noble=true \
+            -f push=true \
+            -f sbom=true \
+            -f push-critical=false \
+            -f runner_env="$RUNNER_ENV" \
+            -f update_branch="$TARGET_BRANCH"
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
+              --workflow stackhpc-container-image-build.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
+              --limit 20 --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+              break
+            fi
+            sleep 10
+          done
+          test -n "${run_id:-}"
+
+      - name: Build the Amphora image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          RUNNER_ENV: ${{ inputs.runner_env }}
+        run: |
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "AMPHORA_STARTED=$started" >> "$GITHUB_ENV"
+          gh workflow run amphora-image-build.yml \
+            --repo stackhpc/stackhpc-kayobe-config \
+            --ref "$TARGET_BRANCH" \
+            -f runner_env="$RUNNER_ENV" \
+            -f create_skc_pr=false \
+            -f update_branch="$TARGET_BRANCH"
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
+              --workflow amphora-image-build.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
+              --limit 20 --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+              break
+            fi
+            sleep 10
+          done
+          test -n "${run_id:-}"
+
+      - name: Wait for Amphora tag updates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          sleep 10
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
+              --workflow update-amphora-image-tag.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
+              --limit 20 --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$AMPHORA_STARTED\")] | .[0].databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for Amphora tag update"
+          exit 1
+
+      - name: Build OFED kernel modules
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run package-build-ofed.yml \
+            --repo stackhpc/stackhpc-kayobe-config \
+            --ref "$TARGET_BRANCH" \
+            -f rocky10=true \
+            -f update_branch="$TARGET_BRANCH"
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
+              --workflow package-build-ofed.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
+              --limit 20 --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+              break
+            fi
+            sleep 10
+          done
+          test -n "${run_id:-}"
+
+      - name: Update the OFED package snapshots
+        id: ofed_package_update
+        env:
+          GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          gh workflow run package-update-kayobe.yml \
+            --repo stackhpc/stackhpc-release-train \
+            --ref main \
+            -f filter='doca' \
+            -f kayobe_config_branch="$TARGET_BRANCH"
+          for attempt in $(seq 1 60); do
+            run_id=$(gh run list \
+              --repo stackhpc/stackhpc-release-train \
+              --workflow package-update-kayobe.yml \
+              --event workflow_dispatch \
+              --limit 20 \
+              --json databaseId,createdAt \
+              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+            if [[ -n "$run_id" ]]; then
+                echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+              gh run watch "$run_id" --repo stackhpc/stackhpc-release-train --exit-status
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Timed out waiting for the OFED package snapshot update"
+          exit 1
+
+      - name: Find OFED package snapshot artifact
+        id: ofed_artifact
+        env:
+          GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+          RUN_ID: ${{ steps.ofed_package_update.outputs.run_id }}
+        run: |
+          artifact_id=$(gh api \
+            "/repos/stackhpc/stackhpc-release-train/actions/runs/$RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name == "pulp-repo-versions.yml") | .id' | head -1)
+          echo "artifact_id=$artifact_id" >> "$GITHUB_OUTPUT"
+
+      - name: Download OFED package snapshots
+        if: steps.ofed_artifact.outputs.artifact_id != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          github-token: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+          repository: stackhpc/stackhpc-release-train
+          run-id: ${{ steps.ofed_package_update.outputs.run_id }}
+          artifact-ids: ${{ steps.ofed_artifact.outputs.artifact_id }}
+          path: package-update-artifact
+
+      - name: Commit OFED package snapshots
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          snapshot=$(find package-update-artifact -type f -name pulp-repo-versions.yml -print -quit || true)
+          if [[ -z "$snapshot" ]]; then
+            echo "No OFED package snapshot changes were produced"
+            exit 0
+          fi
+          git fetch origin "$TARGET_BRANCH"
+          git reset --hard "origin/$TARGET_BRANCH"
+          cp "$snapshot" etc/kayobe/pulp-repo-versions.yml
+          git config user.name "stackhpc-ci"
+          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
+          git add etc/kayobe/pulp-repo-versions.yml
+          git commit -m "Bump OFED package snapshots"
+          git push origin "HEAD:$TARGET_BRANCH"
+
+      - name: Create or update the pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_BRANCH: ${{ inputs.source_branch }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          pr_number=$(gh pr list \
+            --repo stackhpc/stackhpc-kayobe-config \
+            --head "$TARGET_BRANCH" \
+            --base "$SOURCE_BRANCH" \
+            --json number \
+            --jq '.[0].number // empty')
+          if [[ -n "$pr_number" ]]; then
+            gh pr edit "$pr_number" \
+              --repo stackhpc/stackhpc-kayobe-config \
+              --title "Bump all artifacts for $SOURCE_BRANCH" \
+              --body "Automated artifact refresh for $SOURCE_BRANCH. This PR updates package snapshots, IPA and overcloud host images, container images, Amphora, and OFED packages."
+          else
+            gh pr create \
+              --repo stackhpc/stackhpc-kayobe-config \
+              --base "$SOURCE_BRANCH" \
+              --head "$TARGET_BRANCH" \
+              --title "Bump all artifacts for $SOURCE_BRANCH" \
+              --body "Automated artifact refresh for $SOURCE_BRANCH. This PR updates package snapshots, IPA and overcloud host images, container images, Amphora, and OFED packages." \
+              --label automated
+          fi

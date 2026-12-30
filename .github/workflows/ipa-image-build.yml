@@ -22,6 +22,10 @@ on:
         options:
           - SMS Lab
           - Leafcloud
+      update_branch:
+        description: Branch on which to update the built image tags
+        type: string
+        required: false
     secrets:
       KAYOBE_VAULT_PASSWORD_CI_BUILDER:
         required: true
@@ -653,3 +657,34 @@ jobs:
           OS_APPLICATION_CREDENTIAL_ID: ${{ secrets.OS_APPLICATION_CREDENTIAL_ID }}
           OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APPLICATION_CREDENTIAL_SECRET }}
         if: always()
+
+  update-ipa-image-tags:
+    name: Update IPA image tags
+    if: always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && inputs.update_branch != ''
+    needs:
+      - create-tag
+      - ipa-image-build
+      - ipa-image-build-aarch64
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Trigger IPA image tag update
+        run: |
+          gh workflow run \
+          update-ipa-image-tags.yml \
+          --repo stackhpc/stackhpc-kayobe-config \
+          --ref "$BRANCH_NAME" \
+          $(if [[ "${{ inputs.rocky10 }}" == "true" ]]; then echo "-f rocky10_tag=${{ needs.create-tag.outputs.ipa_image_tag }}"; fi) \
+          $(if [[ "${{ inputs.rocky10-aarch64 }}" == "true" ]]; then echo "-f rocky10_aarch64_tag=${{ needs.create-tag.outputs.ipa_image_tag }}"; fi) \
+          $(if [[ "${{ inputs.ubuntu-noble }}" == "true" ]]; then echo "-f ubuntu_noble_tag=${{ needs.create-tag.outputs.ipa_image_tag }}"; fi) \
+          -f target_branch="$UPDATE_BRANCH" \
+          -f create_pr=false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
+          UPDATE_BRANCH: ${{ inputs.update_branch }}
+
+      - name: Display link to update IPA image tags workflow
+        run: |
+          echo "::notice::IPA image tag update workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/update-ipa-image-tags.yml"

@@ -8,6 +8,14 @@ on:
         description: Octavia Amphora image tag
         type: string
         required: true
+      target_branch:
+        description: Branch to update directly instead of creating a PR
+        type: string
+        required: false
+      create_pr:
+        description: Create a pull request for the changes
+        type: boolean
+        default: true
 
 jobs:
   propose_amphora_image_tag_update:
@@ -21,7 +29,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ inputs.target_branch || github.ref_name }}
           path: ${{ github.workspace }}/src/kayobe-config
 
       - name: Validate the Amphora image tag
@@ -41,7 +49,38 @@ jobs:
         env:
           AMPHORA_TAG: ${{ inputs.amphora_tag }}
 
+      - name: Validate target branch
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          if [[ -n "$TARGET_BRANCH" && "$TARGET_BRANCH" =~ (^-|\.{2}|[^A-Za-z0-9._/-]) ]]; then
+            echo "Invalid target branch: $TARGET_BRANCH"
+            exit 1
+          fi
+
+      - name: Commit changes directly to the target branch
+        if: inputs.target_branch != '' && !inputs.create_pr
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          git config user.name "stackhpc-ci"
+          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
+          git add etc/kayobe/stackhpc.yml
+          if ! git diff --cached --quiet; then
+            git commit -m "Bump Octavia Amphora image tag"
+          fi
+          for attempt in $(seq 1 5); do
+            git fetch origin "$TARGET_BRANCH"
+            git rebase "origin/$TARGET_BRANCH" &&
+              git push origin "HEAD:$TARGET_BRANCH" && exit 0
+            git rebase --abort || true
+            sleep 10
+          done
+          exit 1
+        working-directory: ${{ github.workspace }}/src/kayobe-config
+
       - name: Propose changes via PR if required
+        if: inputs.create_pr
         uses: peter-evans/create-pull-request@c0f553fe549906ede9cf27b5156039d195d2ece0 # v8.1.0
         with:
           path: ${{ github.workspace }}/src/kayobe-config
