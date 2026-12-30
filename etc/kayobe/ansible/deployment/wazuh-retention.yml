@@ -105,12 +105,43 @@
       register: index_stats
       check_mode: false
 
+    - name: Query which policy manages each index
+      ansible.builtin.uri:
+        url: "{{ wazuh_indexer_api_url }}/_plugins/_ism/explain/{{ wazuh_indexer_retention_index_patterns | join(',') }}"
+      register: index_policies
+      check_mode: false
+      # The API returns an error if there are no matching indices.
+      when: index_stats.json | length > 0
+
+    - name: Determine which indices are managed by another policy
+      ansible.builtin.set_fact:
+        retention_other_policy_indices: >-
+          {%- set names = [] -%}
+          {%- for name, info in (index_policies.json | default({})).items()
+                if info is mapping
+                and info.get('index.plugins.index_state_management.policy_id')
+                    not in [none, wazuh_indexer_retention_policy_id] -%}
+          {%-   set _ = names.append(name) -%}
+          {%- endfor -%}
+          {{ names }}
+
+    - name: Warn about indices managed by another policy
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: These indices are managed by another policy and will be left
+          alone: {{ retention_other_policy_indices | join(', ') }}.
+          {{ 'The space they use shortens the calculated retention period. To avoid this,
+              move them to the ' ~ wazuh_indexer_retention_policy_id ~ ' policy, or set
+              wazuh_indexer_retention_days.' if wazuh_indexer_retention_days is none else '' }}
+      when: retention_other_policy_indices | length > 0
+
     - name: Calculate retention period from disk size
       when: wazuh_indexer_retention_days is none
       block:
         # The space used by these indices would be counted as other data, which
-        # makes the retention period too short. Ignore today's indices, since they
-        # may not have been allocated if the disk is full.
+        # makes the retention period too short. Ignore indices created today, since
+        # they may not have been allocated if the disk is full. This includes ones
+        # named after an earlier day, if there was a backlog of alerts.
         - name: Check that the size of all indices is known
           ansible.builtin.assert:
             that: unknown | length == 0
@@ -154,27 +185,35 @@
         - name: Calculate disk usage
           ansible.builtin.set_fact:
             retention_disk_total: "{{ fs_totals | map(attribute='total_in_bytes') | sum }}"
-            # Space used by anything other than the indices being managed.
+            # Space used by anything other than the indices being managed. This
+            # includes indices managed by another policy, since this one does not
+            # delete them.
             retention_other_used: >-
               {{ [(fs_totals | map(attribute='total_in_bytes') | sum)
                   - (fs_totals | map(attribute='available_in_bytes') | sum)
-                  - (index_stats.json | map(attribute='ss') | map('int') | sum), 0] | max }}
+                  - (managed_stats | map(attribute='ss') | map('int') | sum), 0] | max }}
             # Size of the indices for each of the most recent days, excluding
             # today since it is incomplete. Use the date in the name if there is
-            # one, since the creation date is wrong for migrated indices. The size
-            # of closed indices is not known.
+            # one, since the creation date is wrong for migrated indices. Only use
+            # indices managed by another policy for days which have no others, i.e.
+            # when this policy is taking over from it. Skip indices with an unknown
+            # or partial size, i.e. those which are closed or have shards which are
+            # not available.
             retention_daily_sizes: >-
-              {%- set days = {} -%}
+              {%- set managed_days = {} -%}
+              {%- set other_days = {} -%}
               {%- set today = now(utc=true).strftime('%Y.%m.%d') -%}
-              {%- for index in index_stats.json if index.status == 'open' -%}
+              {%- for index in index_stats.json if index.status == 'open' and index.health != 'red' and index.ss is not none -%}
               {%-   set day = index.index | regex_search('[0-9]{4}[.][0-9]{2}[.][0-9]{2}$')
                               or '%Y.%m.%d' | strftime(index.cd | int // 1000, utc=true) -%}
               {%-   if day < today -%}
+              {%-     set days = other_days if index.index in retention_other_policy_indices else managed_days -%}
               {%-     set _ = days.update({day: days.get(day, 0) + index.ss | int}) -%}
               {%-   endif -%}
               {%- endfor -%}
-              {{ (days | dictsort | map(attribute=1) | list)[-(wazuh_indexer_retention_sample_days | int) :] }}
+              {{ (other_days | combine(managed_days) | dictsort | map(attribute=1) | list)[-(wazuh_indexer_retention_sample_days | int) :] }}
           vars:
+            managed_stats: "{{ index_stats.json | rejectattr('index', 'in', retention_other_policy_indices) | list }}"
             fs_totals: "{{ fs_stats.json.nodes.values() | map(attribute='fs.total') | list }}"
 
         # Do not delete alerts to make space for the queue.
@@ -210,17 +249,6 @@
                 Days that fit in {{ wazuh_indexer_retention_disk_percent }}% of the disk:
                 {{ retention_days_that_fit | default('unknown, not enough data, using wazuh_indexer_retention_fallback_days') }}
 
-        # Do not silently delete almost everything when the disk is too small.
-        - name: Fail if the disk is too small
-          ansible.builtin.assert:
-            that: retention_days_that_fit | int >= wazuh_indexer_retention_min_days | int
-            fail_msg: >-
-              Only {{ retention_days_that_fit | default }} days of data fit on
-              disk, but wazuh_indexer_retention_min_days is
-              {{ wazuh_indexer_retention_min_days }}. Increase the disk size, free
-              up space, or set wazuh_indexer_retention_days explicitly.
-          when: retention_days_that_fit is defined
-
     - name: Set retention period
       ansible.builtin.set_fact:
         retention_days: >-
@@ -228,6 +256,19 @@
              if wazuh_indexer_retention_days is not none
              else [retention_days_that_fit | default(wazuh_indexer_retention_fallback_days) | int,
                    wazuh_indexer_retention_max_days | int] | min }}
+
+    # Do not silently delete almost everything, e.g. when the disk is too small.
+    - name: Check that the calculated period is not below the minimum
+      ansible.builtin.assert:
+        that: retention_days | int >= wazuh_indexer_retention_min_days | int
+        fail_msg: >-
+          The calculated retention period is {{ retention_days }} days, but
+          wazuh_indexer_retention_min_days is {{ wazuh_indexer_retention_min_days }}.
+          Days of data that fit on disk: {{ retention_days_that_fit | default('unknown') }}.
+          Increase the disk size, free up space, check
+          wazuh_indexer_retention_max_days and wazuh_indexer_retention_fallback_days,
+          or set wazuh_indexer_retention_days explicitly.
+      when: wazuh_indexer_retention_days is none
 
     - name: Validate retention period
       ansible.builtin.assert:
@@ -271,7 +312,8 @@
         or current_template.priority | int != wazuh_indexer_retention_policy_priority | int
 
     # The template only affects new indices, and indices which are already
-    # managed keep using the version of the policy they started with.
+    # managed keep using the version of the policy they started with. Query this
+    # again to include any indices created before the policy was.
     - name: Query policy of existing indices
       ansible.builtin.uri:
         url: "{{ wazuh_indexer_api_url }}/_plugins/_ism/explain/{{ wazuh_indexer_retention_index_patterns | join(',') }}?show_policy=true"
@@ -283,11 +325,11 @@
     - name: Determine which indices need the policy applying
       ansible.builtin.set_fact:
         retention_indices: >-
-          {%- set result = {'add': [], 'change_policy': [], 'other': [], 'expired': [], 'closed': []} -%}
+          {%- set result = {'add': [], 'change_policy': [], 'expired': [], 'closed': []} -%}
           {%- for name, info in (explain.json | default({})).items() if info is mapping -%}
           {%-   set policy_id = info['index.plugins.index_state_management.policy_id'] | default(none) -%}
-          {%-   if policy_id is not none and policy_id != wazuh_indexer_retention_policy_id -%}
-          {%-     set _ = result['other'].append(name) -%}
+          {%-   if policy_id not in [none, wazuh_indexer_retention_policy_id] -%}
+          {#-     Managed by another policy, so leave it alone. -#}
           {%-   elif wazuh_indexer_retention_delete_immediately | bool and name in expired -%}
           {%-     set _ = result['expired'].append(name) -%}
           {%-   elif name in closed -%}
@@ -309,13 +351,6 @@
           {%-   set _ = names.append(index.index) -%}
           {%- endfor -%}
           {{ names }}
-
-    - name: Warn about indices managed by another policy
-      ansible.builtin.debug:
-        msg: >-
-          WARNING: These indices are managed by another policy and have been left
-          alone: {{ retention_indices.other | join(', ') }}
-      when: retention_indices.other | length > 0
 
     - name: Warn about closed indices
       ansible.builtin.debug:

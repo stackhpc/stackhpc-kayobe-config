@@ -483,7 +483,8 @@ To use a fixed retention period instead, set the number of days:
     wazuh_indexer_retention_days: 90
 
 Indices which are already managed by another policy, such as one created in the
-Wazuh dashboard, are left alone. If that policy matches the same indices with the
+Wazuh dashboard, are left alone, and are counted as other data when calculating the
+retention period. If that policy matches the same indices with the
 same priority, the playbook fails without deleting anything. Either delete the
 other policy, or increase ``wazuh_indexer_retention_policy_priority``.
 

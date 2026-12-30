@@ -82,10 +82,22 @@
           - "Missing settings: {{ missing | join(', ') }}"
           - "Size of queue: {{ indexer_queue.stdout | default('unknown', true) }}"
       vars:
-        section: "{{ ossec_conf.content | b64decode | regex_search('<indexer>[\\s\\S]*?</indexer>') | default('', true) }}"
+        # Settings which are commented out are not used.
+        active_conf: "{{ ossec_conf.content | b64decode | regex_replace('<!--[\\s\\S]*?-->', '') }}"
+        section: "{{ active_conf | regex_search('<indexer>[\\s\\S]*?</indexer>') | default('', true) }}"
+        # Referenced by wazuh_manager_config_defaults, but not loaded until the role
+        # runs. The value is not used here.
+        wazuh_repo: {}
+        # Merged in the same way as the role.
+        config: >-
+          {{ (wazuh_manager_config_defaults if wazuh_manager_config_overlay | bool else {})
+             | combine(wazuh_manager_config | default({}), recursive=True) }}
+        # The role enables the indexer if either of these is enabled.
+        enabled: "{{ 'yes' if 'yes' in [config.vulnerability_detection.enabled, config.indexer.enabled] else 'no' }}"
         expected: >-
-          {{ ['<host>https://'] | product(wazuh_manager_indexer.hosts, [':' ~ filebeat_output_indexer_port ~ '</host>']) | map('join') | list
-             + ['<ca>' ~ filebeat_ssl_dir ~ '/root-ca.pem</ca>',
+          {{ ['<host>https://'] | product(config.indexer.hosts, [':' ~ filebeat_output_indexer_port ~ '</host>']) | map('join') | list
+             + ['<enabled>' ~ enabled ~ '</enabled>',
+                '<ca>' ~ filebeat_ssl_dir ~ '/root-ca.pem</ca>',
                 '<certificate>' ~ filebeat_ssl_dir ~ '/' ~ filebeat_node_name ~ '.pem</certificate>',
                 '<key>' ~ filebeat_ssl_dir ~ '/' ~ filebeat_node_name ~ '-key.pem</key>'] }}
         missing: "{{ expected | reject('in', section) | list }}"
