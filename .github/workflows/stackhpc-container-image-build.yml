@@ -99,10 +99,17 @@ jobs:
               echo "::error::update_branch requires push to be enabled"
               exit 1
             fi
+            # The openstack tag is shared by the overcloud and seed images.
+            if [[ "$OVERCLOUD" != "true" || "$SEED" != "true" ]]; then
+              echo "::error::update_branch requires both overcloud and seed to be enabled, since their images share a tag"
+              exit 1
+            fi
           fi
         env:
+          OVERCLOUD: ${{ inputs.overcloud }}
           PUSH: ${{ inputs.push }}
           REGEXES: ${{ inputs.regexes }}
+          SEED: ${{ inputs.seed }}
           UPDATE_BRANCH: ${{ inputs.update_branch }}
 
       - name: Checkout
@@ -529,8 +536,6 @@ jobs:
         env:
           IMAGE_TAG: ${{ needs.generate-tag.outputs.datetime_tag }}
           OPENSTACK_RELEASE: ${{ needs.generate-tag.outputs.openstack_release }}
-          UPDATE_SEED_TAGS: ${{ inputs.seed }}
-          UPDATE_OVERCLOUD_TAGS: ${{ inputs.overcloud }}
           UPDATE_ROCKY_TAGS: ${{ inputs.rocky-linux-10 }}
           UPDATE_UBUNTU_TAGS: ${{ inputs.ubuntu-noble }}
           UPDATE_BRANCH: ${{ inputs.update_branch }}
@@ -549,17 +554,12 @@ jobs:
               exit 1
             fi
           }
-          if [[ "$UPDATE_OVERCLOUD_TAGS" == "true" && "$UPDATE_ROCKY_TAGS" == "true" ]]; then
+          # The openstack tag applies to both the overcloud and seed images.
+          if [[ "$UPDATE_ROCKY_TAGS" == "true" ]]; then
             update_tag openstack rocky-10 "$rocky_tag"
           fi
-          if [[ "$UPDATE_OVERCLOUD_TAGS" == "true" && "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
+          if [[ "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
             update_tag openstack ubuntu-noble "$ubuntu_tag"
-          fi
-          if [[ "$UPDATE_SEED_TAGS" == "true" && "$UPDATE_ROCKY_TAGS" == "true" ]]; then
-            update_tag bifrost rocky-10 "$rocky_tag"
-          fi
-          if [[ "$UPDATE_SEED_TAGS" == "true" && "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
-            update_tag bifrost ubuntu-noble "$ubuntu_tag"
           fi
           git config user.name "stackhpc-ci"
           git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
