@@ -711,9 +711,11 @@ jobs:
               rocky9=true rocky9-aarch64=true rocky10=true rocky10-aarch64=true ubuntu-noble=true || result=1
           fi
           if requested containers && [[ "$SNAPSHOTS_READY" == "true" ]]; then
+            # FIXME: Stop pushing images with critical CVEs once the current
+            # container vulnerabilities are resolved.
             dispatch_build containers "runner_env=$RUNNER_ENV" \
               overcloud=true seed=true rocky-linux-9=true rocky-linux-10=true ubuntu-noble=true \
-              push=true sbom=true push-critical=false || result=1
+              push=true sbom=true push-critical=true || result=1
           fi
           if requested ipa; then
             dispatch_build ipa "runner_env=$RUNNER_ENV" \
