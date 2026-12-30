@@ -429,17 +429,19 @@ jobs:
             --base "$SOURCE_BRANCH" \
             --json number \
             --jq '.[0].number // empty')
+          body=$(printf '## Automated artifact refresh\n\nPrepared changes for `%s`.\n\n**Components requested:** `%s`\n\nTo retry failed components, re-run with `resume=true` and a narrower components list.\n' \
+            "$SOURCE_BRANCH" "$COMPONENTS")
           if [[ -n "$pr_number" ]]; then
             gh pr edit "$pr_number" \
               --repo stackhpc/stackhpc-kayobe-config \
               --title "Bump all artifacts for $SOURCE_BRANCH" \
-              --body "Automated artifact refresh for $SOURCE_BRANCH. Components requested: $COMPONENTS. Re-run with resume=true and a narrower components list to retry failed components."
+              --body "$body"
           else
             gh pr create \
               --repo stackhpc/stackhpc-kayobe-config \
               --base "$SOURCE_BRANCH" \
               --head "$TARGET_BRANCH" \
               --title "Bump all artifacts for $SOURCE_BRANCH" \
-              --body "Automated artifact refresh for $SOURCE_BRANCH. Components requested: $COMPONENTS. Re-run with resume=true and a narrower components list to retry failed components." \
+              --body "$body" \
               --label automated
           fi
