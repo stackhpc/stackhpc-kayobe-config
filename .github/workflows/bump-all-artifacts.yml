@@ -122,6 +122,12 @@ jobs:
         id: supported
         env:
           REQUESTED: ${{ steps.components.outputs.requested }}
+          ALL_COMPONENTS: ${{ inputs.all_components }}
+          IPA: ${{ inputs.ipa }}
+          HOST: ${{ inputs.host }}
+          CONTAINERS: ${{ inputs.containers }}
+          AMPHORA: ${{ inputs.amphora }}
+          OFED: ${{ inputs.ofed }}
         run: |
           supported=(package)
           for component in ipa host containers amphora ofed; do
@@ -137,6 +143,11 @@ jobs:
             esac
             if [[ ! -f ".github/workflows/$workflow" ]] ||
                 ! grep -Eq '^[[:space:]]+update_branch:' ".github/workflows/$workflow"; then
+              selected=${component^^}
+              if [[ "$ALL_COMPONENTS" != "true" || "${!selected}" == "true" ]]; then
+                echo "::error::$component was explicitly selected, but $workflow on $RELEASE_BRANCH cannot update a preparation branch"
+                exit 1
+              fi
               echo "::notice::Skipping $component: $workflow on $RELEASE_BRANCH cannot update a preparation branch"
               continue
             fi

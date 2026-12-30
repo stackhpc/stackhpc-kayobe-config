@@ -8,6 +8,11 @@ workflow below and are processed by SKC release managers. The artifact refresh
 workflow currently targets ``stackhpc/2025.1`` and ``stackhpc/2026.1``;
 component availability depends on the child workflows present on each branch.
 
+The release candidate and stable-release steps below describe the current
+2026.1 process. For ``stackhpc/2025.1``, open pull requests directly against
+the release branch; merging there tags and publishes a release automatically
+through ``tag-and-release.yml``.
+
 Release cadence
 ===============
 
@@ -38,7 +43,8 @@ Run it from the release branch and leave ``artifact_branch`` empty to create a
 new preparation branch. The workflow can refresh package snapshots and build
 the artifact components whose child workflows support preparation-branch
 updates. Components without that interface are reported and skipped rather
-than dispatched with incompatible inputs.
+than dispatched with incompatible inputs when ``all_components`` is selected;
+explicitly selecting an unsupported component fails with an actionable error.
 
 The workflow records the preparation branch and component results in the PR. If
 a component fails or times out, wait for its build to finish or cancel it, then
@@ -88,8 +94,8 @@ kernel. Commit the new DOCA releases to development in
 IPA
 ^^^
 
-Note: Release Train IPA uses CentOS Stream 10 as a base, so will not use newer
-kernel and package versions bumped in ``pulp-repo-versions.yml``.
+Note: Release Train IPA uses CentOS Stream 9 and 10 as bases, so will not use
+newer kernel and package versions bumped in ``pulp-repo-versions.yml``.
 
 To build new IPA images from the latest package sync; run the
 ``ipa-image-build.yml`` and ``ipa-image-promote.yml`` workflows. Commit the new
@@ -148,6 +154,8 @@ encouraged to repeat a basic multinode test to ensure testing consistency
 before merging. Once merged, the ``stackhpc-rc/<current_release>`` branch can
 be deleted.
 
-Currently releases are created manually following a merge. A release manager
-should use the GitHub release tool to create a new tagged release, and the
-automatic release notes tool to populate the release notes with a changelog.
+For ``stackhpc/2026.1``, releases are created manually following a merge. A
+release manager should use the GitHub release tool to create a new tagged
+release, and the automatic release notes tool to populate the release notes
+with a changelog. The ``stackhpc/2025.1`` branch instead uses
+``tag-and-release.yml`` to tag and publish releases automatically after merge.
