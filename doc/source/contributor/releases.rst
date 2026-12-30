@@ -64,10 +64,9 @@ workflow changes it dispatches to that release branch. Check that the release
 has matching workflow inputs, image/version files, package snapshot variable
 names, supported distributions, and required runner/environment
 configuration; do not assume that a newer workflow can run unchanged against
-an earlier release. For example, ``stackhpc/2025.1`` has the build workflows,
-but their older interfaces do not yet support preparation-branch updates, so
-the backported orchestrator currently skips those artifact components and
-refreshes package snapshots only.
+an earlier release. The ``stackhpc/2025.1`` backport adapts the child
+workflows for preparation-branch updates while preserving its Rocky 9, Rocky
+10, and Ubuntu matrices; older releases may still need components omitted.
 
 Syncing package repositories
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

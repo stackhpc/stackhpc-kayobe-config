@@ -708,16 +708,16 @@ jobs:
           # first to get ahead of the other builds in the runner queue.
           if requested host && [[ "$SNAPSHOTS_READY" == "true" ]]; then
             dispatch_build host "runner_env=$RUNNER_ENV" create_skc_pr=false \
-              rocky10=true rocky10-aarch64=true ubuntu-noble=true || result=1
+              rocky9=true rocky9-aarch64=true rocky10=true rocky10-aarch64=true ubuntu-noble=true || result=1
           fi
           if requested containers && [[ "$SNAPSHOTS_READY" == "true" ]]; then
             dispatch_build containers "runner_env=$RUNNER_ENV" \
-              overcloud=true seed=true rocky-linux-10=true ubuntu-noble=true \
+              overcloud=true seed=true rocky-linux-9=true rocky-linux-10=true ubuntu-noble=true \
               push=true sbom=true push-critical=false || result=1
           fi
           if requested ipa; then
             dispatch_build ipa "runner_env=$RUNNER_ENV" \
-              rocky10=true rocky10-aarch64=true ubuntu-noble=true || result=1
+              rocky9=true rocky9-aarch64=true rocky10=true rocky10-aarch64=true ubuntu-noble=true || result=1
           fi
           if requested amphora; then
             dispatch_build amphora "runner_env=$RUNNER_ENV" create_skc_pr=false || result=1
@@ -744,7 +744,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           source "$HELPERS"
-          dispatch_build ofed rocky10=true
+          dispatch_build ofed rocky9=true rocky10=true
           wait_for ofed
 
       # Container image builds take the longest, so wait for them last.
