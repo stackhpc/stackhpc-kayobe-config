@@ -1,0 +1,172 @@
+name: Update IPA image tags
+
+on:
+  workflow_dispatch:
+    inputs:
+      rocky9_tag:
+        description: IPA image tag for Rocky Linux 9
+        type: string
+        required: false
+      rocky9_aarch64_tag:
+        description: IPA image tag for Rocky Linux 9 aarch64
+        type: string
+        required: false
+      rocky10_tag:
+        description: IPA image tag for Rocky Linux 10
+        type: string
+        required: false
+      rocky10_aarch64_tag:
+        description: IPA image tag for Rocky Linux 10 aarch64
+        type: string
+        required: false
+      ubuntu_noble_tag:
+        description: IPA image tag for Ubuntu Noble
+        type: string
+        required: false
+      target_branch:
+        description: Branch to update directly instead of creating a PR
+        type: string
+        required: false
+      create_pr:
+        description: Create a pull request for the changes
+        type: boolean
+        default: true
+  # Called by ipa-image-build.yml, so that a failure to update the tags is
+  # reported as a failure of the image build workflow.
+  workflow_call:
+    inputs:
+      rocky9_tag:
+        type: string
+        required: false
+      rocky9_aarch64_tag:
+        type: string
+        required: false
+      rocky10_tag:
+        type: string
+        required: false
+      rocky10_aarch64_tag:
+        type: string
+        required: false
+      ubuntu_noble_tag:
+        type: string
+        required: false
+      target_branch:
+        type: string
+        required: false
+      create_pr:
+        type: boolean
+        default: true
+
+jobs:
+  update-ipa-image-tags:
+    if: github.repository == 'stackhpc/stackhpc-kayobe-config'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.target_branch || github.ref_name }}
+          path: ${{ github.workspace }}/src/kayobe-config
+
+      - name: Validate inputs
+        env:
+          CREATE_PR: ${{ inputs.create_pr }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          ROCKY9_TAG: ${{ inputs.rocky9_tag }}
+          ROCKY9_AARCH64_TAG: ${{ inputs.rocky9_aarch64_tag }}
+          ROCKY10_TAG: ${{ inputs.rocky10_tag }}
+          ROCKY10_AARCH64_TAG: ${{ inputs.rocky10_aarch64_tag }}
+          UBUNTU_NOBLE_TAG: ${{ inputs.ubuntu_noble_tag }}
+        run: |
+          if [[ -n "$TARGET_BRANCH" && "$TARGET_BRANCH" =~ (^-|\.{2}|[^A-Za-z0-9._/-]) ]]; then
+            echo "::error::Invalid target branch: $TARGET_BRANCH"
+            exit 1
+          fi
+          if [[ -z "$TARGET_BRANCH" && "$CREATE_PR" != "true" ]]; then
+            echo "::error::Set target_branch or enable create_pr, otherwise the changes would be discarded"
+            exit 1
+          fi
+          if [[ -z "$ROCKY9_TAG$ROCKY9_AARCH64_TAG$ROCKY10_TAG$ROCKY10_AARCH64_TAG$UBUNTU_NOBLE_TAG" ]]; then
+            echo "::error::No image tags were provided"
+            exit 1
+          fi
+          for tag in "$ROCKY9_TAG" "$ROCKY9_AARCH64_TAG" "$ROCKY10_TAG" "$ROCKY10_AARCH64_TAG" "$UBUNTU_NOBLE_TAG"; do
+            if [[ -n "$tag" && ! "$tag" =~ ^[A-Za-z0-9._-]+$ ]]; then
+              echo "Invalid image tag: $tag"
+              exit 1
+            fi
+          done
+
+      - name: Update IPA image tags
+        run: |
+          # update_tag VARIABLE TAG
+          # Set a tag, unless it is empty.
+          update_tag() {
+            if [[ -z "$2" ]]; then
+              return
+            fi
+            sed -i "s/^$1:.*/$1: $2/" etc/kayobe/pulp-ipa-image-versions.yml
+            # sed succeeds even if nothing matched, so check that the tag was set.
+            if ! grep -xF "$1: $2" etc/kayobe/pulp-ipa-image-versions.yml; then
+              echo "::error::Failed to set $1 in etc/kayobe/pulp-ipa-image-versions.yml"
+              exit 1
+            fi
+          }
+          update_tag stackhpc_rocky_9_ipa_image_version "$ROCKY9_TAG"
+          update_tag stackhpc_rocky_9_ipa_image_version_aarch64 "$ROCKY9_AARCH64_TAG"
+          update_tag stackhpc_rocky_10_ipa_image_version "$ROCKY10_TAG"
+          update_tag stackhpc_rocky_10_ipa_image_version_aarch64 "$ROCKY10_AARCH64_TAG"
+          update_tag stackhpc_ubuntu_noble_ipa_image_version "$UBUNTU_NOBLE_TAG"
+        working-directory: ${{ github.workspace }}/src/kayobe-config
+        env:
+          ROCKY9_TAG: ${{ inputs.rocky9_tag }}
+          ROCKY9_AARCH64_TAG: ${{ inputs.rocky9_aarch64_tag }}
+          ROCKY10_TAG: ${{ inputs.rocky10_tag }}
+          ROCKY10_AARCH64_TAG: ${{ inputs.rocky10_aarch64_tag }}
+          UBUNTU_NOBLE_TAG: ${{ inputs.ubuntu_noble_tag }}
+
+      - name: Commit changes directly to the target branch
+        if: inputs.target_branch != '' && !inputs.create_pr
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          git config user.name "stackhpc-ci"
+          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
+          git add etc/kayobe/pulp-ipa-image-versions.yml
+          if git diff --cached --quiet; then
+            echo "::notice::The IPA image tags on $TARGET_BRANCH are already up to date"
+            exit 0
+          fi
+          git commit -m "Bump IPA image tags"
+          # Other artifact builds may push to the same branch concurrently.
+          for attempt in $(seq 1 5); do
+            if git fetch origin "$TARGET_BRANCH" &&
+                git rebase "origin/$TARGET_BRANCH" &&
+                git push origin "HEAD:refs/heads/$TARGET_BRANCH"; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "Attempt $attempt to push to $TARGET_BRANCH failed"
+            sleep $((attempt * 10))
+          done
+          echo "::error::Failed to push IPA image tags to $TARGET_BRANCH"
+          exit 1
+        working-directory: ${{ github.workspace }}/src/kayobe-config
+
+      - name: Propose changes via PR if required
+        if: inputs.create_pr
+        uses: peter-evans/create-pull-request@c0f553fe549906ede9cf27b5156039d195d2ece0 # v8.1.0
+        with:
+          path: ${{ github.workspace }}/src/kayobe-config
+          commit-message: Bump IPA image tags
+          author: stackhpc-ci <22933334+stackhpc-ci@users.noreply.github.com>
+          branch: bump-ipa-images-${{ inputs.rocky9_tag }}-${{ inputs.rocky9_aarch64_tag }}-${{ inputs.rocky10_tag }}-${{ inputs.rocky10_aarch64_tag }}-${{ inputs.ubuntu_noble_tag }}
+          delete-branch: true
+          title: Bump IPA image tags
+          body: |
+            This PR was created automatically to update the IPA image tags.
+          labels: |
+            automated
