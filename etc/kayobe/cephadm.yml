@@ -3,7 +3,8 @@
 # Cephadm deployment configuration.
 
 # Ceph release name.
-cephadm_ceph_release: "tentacle"
+cephadm_ceph_release: "{{ 'squid' if os_distribution == 'ubuntu' else 'tentacle' }}"
+cephadm_package_update: true
 
 # Ceph FSID.
 #cephadm_fsid:
@@ -11,8 +12,9 @@ cephadm_ceph_release: "tentacle"
 # Ceph container image.
 cephadm_image: "{{ stackhpc_docker_registry if stackhpc_sync_ceph_images | bool else 'quay.io' }}/ceph/ceph:{{ cephadm_image_tag }}"
 
-# Ceph container image tag.
-cephadm_image_tag: "v20.2.5"
+# Ceph container image tag. Conditional until Ubuntu clients
+# support aes256k encryption.
+cephadm_image_tag: "{{ 'v19.2.5' if os_distribution == 'ubuntu' else 'v20.2.5' }}"
 
 # HAProxy container image.
 cephadm_haproxy_image: "{{ stackhpc_docker_registry if stackhpc_sync_ceph_images | bool else 'quay.io' }}/ceph/haproxy:{{ cephadm_haproxy_image_tag }}"
