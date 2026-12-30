@@ -14,7 +14,7 @@ scrape_configs:
      - source_labels: [__param_target]
        target_label: instance
      - target_label: __address__
-       replacement: "{{ lookup('vars', admin_oc_net_name ~ '_ips')[groups.seed.0] }}:9610"
+       replacement: "{{ admin_oc_net_name | net_ip(groups.seed.0) }}:9610"
     static_configs:
 {% for host in (groups.get('redfish_exporter_targets', []) | sort) %}
       - targets:

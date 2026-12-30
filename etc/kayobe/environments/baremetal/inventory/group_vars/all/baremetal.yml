@@ -2,3 +2,10 @@
 # Shared by the baremetal workflow playbooks.
 baremetal_venv: "{{ virtualenv_path }}/openstack-cli"
 baremetal_controller: "{{ groups['controllers'][0] }}"
+
+# IP addresses of each host on the internal and out-of-band networks, if it has
+# them. These are passed through to Kolla Ansible for use in custom Ironic
+# configuration, since the net_ip filter is not available there. See
+# kolla_overcloud_inventory_pass_through_host_vars_extra in etc/kayobe/kolla.yml.
+baremetal_internal_address: "{{ internal_net_name | net_ip }}"
+baremetal_oob_address: "{{ oob_oc_net_name | net_ip }}"

@@ -29,7 +29,7 @@ In ``etc/kayobe/inventory/group_vars/overcloud/time``:
    # Following deployment we include the OpenStack VIP
 
    chrony_ntp_servers:
-     - server: "{{ lookup('vars', admin_oc_net_name ~ '_ips')[groups.seed.0] }}"
+     - server: "{{ admin_oc_net_name | net_ip(groups.seed.0) }}"
 
 Proxy
 =====
@@ -54,7 +54,7 @@ proxy:
    ---
    # HTTP proxy URL (format: http(s)://[user:password@]proxy_name:port). By
    # default no proxy is used.
-   http_proxy: "http://{{ lookup('vars', admin_oc_net_name ~ '_ips')[groups.seed.0] }}:3128"
+   http_proxy: "http://{{ admin_oc_net_name | net_ip(groups.seed.0) }}:3128"
 
    # HTTPS proxy URL (format: http(s)://[user:password@]proxy_name:port). By
    # default no proxy is used.
@@ -69,9 +69,9 @@ proxy:
      - "127.0.0.1"
      - "localhost"
      - "{{ ('http://' ~ docker_registry) | urlsplit('hostname') if docker_registry else '' }}"
-     - "{{ lookup('vars', admin_oc_net_name ~ '_ips')[groups.seed.0] }}"
-     - "{{ lookup('vars', admin_oc_net_name ~ '_ips')[inventory_hostname] }}"
-     - "{{ lookup('vars', internal_net_name ~ '_ips')[groups.controllers.0] }}"
+     - "{{ admin_oc_net_name | net_ip(groups.seed.0) }}"
+     - "{{ admin_oc_net_name | net_ip }}"
+     - "{{ internal_net_name | net_ip(groups.controllers.0) }}"
      - "{{ kolla_external_fqdn }}"
      - "{{ kolla_internal_fqdn }}"
 

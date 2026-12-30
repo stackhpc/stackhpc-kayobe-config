@@ -118,7 +118,7 @@ Setup OpenBao HA on the overcloud hosts
 
       ---
       no_proxy:
-        - "{{ lookup('vars', internal_net_name ~ '_ips')[groups.controllers.0] }}"
+        - "{{ internal_net_name | net_ip(groups.controllers.0) }}"
 
    .. code-block:: bash
 
