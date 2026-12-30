@@ -21,13 +21,38 @@ on:
         default: SMS Lab
         options:
           - SMS Lab
-      components:
-        description: Comma-separated components to build, or all
-        type: string
+      all_components:
+        description: Run all components (overrides individual selections)
+        type: boolean
         required: false
-        default: all
-      resume:
-        description: Reuse an existing target branch
+        default: true
+      package:
+        description: Refresh package repository snapshots
+        type: boolean
+        required: false
+        default: false
+      ipa:
+        description: Build IPA and deployment images
+        type: boolean
+        required: false
+        default: false
+      host:
+        description: Build overcloud host images
+        type: boolean
+        required: false
+        default: false
+      containers:
+        description: Build container images
+        type: boolean
+        required: false
+        default: false
+      amphora:
+        description: Build the Amphora image
+        type: boolean
+        required: false
+        default: false
+      ofed:
+        description: Build OFED kernel modules
         type: boolean
         required: false
         default: false
@@ -50,8 +75,7 @@ jobs:
       SOURCE_BRANCH: ${{ inputs.source_branch || 'automation/2026.1/bump-all-artifacts' }}
       TARGET_BRANCH: ${{ inputs.target_branch || 'automation/test-all-artifacts-2026.1-v2' }}
       RUNNER_ENV: ${{ inputs.runner_env || 'SMS Lab' }}
-      COMPONENTS: ${{ inputs.components || 'all' }}
-      RESUME: ${{ inputs.resume || 'false' }}
+      ALL_COMPONENTS: ${{ github.event_name == 'push' || inputs.all_components }}
     steps:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install --yes gh git unzip
@@ -65,31 +89,41 @@ jobs:
       - name: Resolve components
         id: components
         env:
-          COMPONENTS: ${{ env.COMPONENTS }}
+          ALL_COMPONENTS: ${{ env.ALL_COMPONENTS }}
+          PACKAGE: ${{ inputs.package }}
+          IPA: ${{ inputs.ipa }}
+          HOST: ${{ inputs.host }}
+          CONTAINERS: ${{ inputs.containers }}
+          AMPHORA: ${{ inputs.amphora }}
+          OFED: ${{ inputs.ofed }}
         run: |
-          valid="package ipa host containers amphora ofed"
-          if [[ "$COMPONENTS" != "all" ]]; then
-            IFS=',' read -ra requested <<< "$COMPONENTS"
-            for component in "${requested[@]}"; do
-              if [[ ! " $valid " =~ " $component " ]]; then
-                echo "Unknown component: $component"
-                exit 1
-              fi
-            done
-          fi
-          for component in $valid; do
+          requested=()
+          for component in package ipa host containers amphora ofed; do
             enabled=false
-            if [[ "$COMPONENTS" == "all" || ",$COMPONENTS," == *",$component,"* ]]; then
+            case "$component" in
+              package) selected=$PACKAGE ;;
+              ipa) selected=$IPA ;;
+              host) selected=$HOST ;;
+              containers) selected=$CONTAINERS ;;
+              amphora) selected=$AMPHORA ;;
+              ofed) selected=$OFED ;;
+            esac
+            if [[ "$ALL_COMPONENTS" == "true" || "$selected" == "true" ]]; then
               enabled=true
+              requested+=("$component")
             fi
             echo "$component=$enabled" >> "$GITHUB_OUTPUT"
           done
+          if [[ "${#requested[@]}" -eq 0 ]]; then
+            echo "Select at least one component or enable all_components"
+            exit 1
+          fi
+          echo "requested=$(IFS=,; echo "${requested[*]}")" >> "$GITHUB_OUTPUT"
 
       - name: Create the target branch
         env:
           SOURCE_BRANCH: ${{ env.SOURCE_BRANCH }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
-          RESUME: ${{ env.RESUME }}
         run: |
           case "$TARGET_BRANCH" in
             ''|-*|*' '*|*'..'*|*[!A-Za-z0-9._/-]*)
@@ -97,14 +131,10 @@ jobs:
               exit 1
               ;;
           esac
-          if [[ "$RESUME" == "true" ]]; then
+          if git ls-remote --exit-code --heads origin "$TARGET_BRANCH" >/dev/null 2>&1; then
             git fetch origin "$TARGET_BRANCH"
             git switch -C "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
           else
-            if git ls-remote --exit-code --heads origin "$TARGET_BRANCH" >/dev/null 2>&1; then
-              echo "Target branch already exists: $TARGET_BRANCH"
-              exit 1
-            fi
             git switch -c "$TARGET_BRANCH"
             git push origin "HEAD:$TARGET_BRANCH"
           fi
@@ -391,7 +421,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SOURCE_BRANCH: ${{ env.SOURCE_BRANCH }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
-          COMPONENTS: ${{ env.COMPONENTS }}
+          COMPONENTS: ${{ steps.components.outputs.requested }}
         run: |
           pr_number=$(gh pr list \
             --repo stackhpc/stackhpc-kayobe-config \
