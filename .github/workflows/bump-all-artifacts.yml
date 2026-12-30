@@ -1,6 +1,9 @@
 name: Bump all artifacts
 
 on:
+  push:
+    branches:
+      - automation/2026.1/bump-all-artifacts
   workflow_dispatch:
     inputs:
       source_branch:
@@ -33,6 +36,10 @@ jobs:
     name: Bump all artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    env:
+      SOURCE_BRANCH: ${{ inputs.source_branch || 'stackhpc/2026.1' }}
+      TARGET_BRANCH: ${{ inputs.target_branch || 'automation/test-all-artifacts-2026.1' }}
+      RUNNER_ENV: ${{ inputs.runner_env || 'SMS Lab' }}
     steps:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install --yes gh git unzip
@@ -40,13 +47,13 @@ jobs:
       - name: Checkout the source branch
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ inputs.source_branch }}
+          ref: ${{ env.SOURCE_BRANCH }}
           fetch-depth: 0
 
       - name: Create the target branch
         env:
-          SOURCE_BRANCH: ${{ inputs.source_branch }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          SOURCE_BRANCH: ${{ env.SOURCE_BRANCH }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           case "$TARGET_BRANCH" in
             ''|-*|*' '*|*'..'*|*[!A-Za-z0-9._/-]*)
@@ -65,7 +72,7 @@ jobs:
         id: package_update
         env:
           GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run package-update-kayobe.yml \
@@ -114,7 +121,7 @@ jobs:
 
       - name: Commit package repository snapshots
         env:
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           snapshot=$(find package-update-artifact -type f -name pulp-repo-versions.yml -print -quit || true)
           if [[ -z "$snapshot" ]]; then
@@ -131,8 +138,8 @@ jobs:
       - name: Build IPA and deployment images
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
-          RUNNER_ENV: ${{ inputs.runner_env }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+          RUNNER_ENV: ${{ env.RUNNER_ENV }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           echo "IPA_STARTED=$started" >> "$GITHUB_ENV"
@@ -160,7 +167,7 @@ jobs:
       - name: Wait for IPA tag updates
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           sleep 10
           for attempt in $(seq 1 60); do
@@ -182,8 +189,8 @@ jobs:
       - name: Build overcloud host images
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
-          RUNNER_ENV: ${{ inputs.runner_env }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+          RUNNER_ENV: ${{ env.RUNNER_ENV }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           echo "HOST_STARTED=$started" >> "$GITHUB_ENV"
@@ -212,7 +219,7 @@ jobs:
       - name: Wait for overcloud host image tag updates
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           sleep 10
           for attempt in $(seq 1 60); do
@@ -232,8 +239,8 @@ jobs:
       - name: Build container images
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
-          RUNNER_ENV: ${{ inputs.runner_env }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+          RUNNER_ENV: ${{ env.RUNNER_ENV }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run stackhpc-container-image-build.yml \
@@ -264,8 +271,8 @@ jobs:
       - name: Build the Amphora image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
-          RUNNER_ENV: ${{ inputs.runner_env }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+          RUNNER_ENV: ${{ env.RUNNER_ENV }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           echo "AMPHORA_STARTED=$started" >> "$GITHUB_ENV"
@@ -291,7 +298,7 @@ jobs:
       - name: Wait for Amphora tag updates
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           sleep 10
           for attempt in $(seq 1 60); do
@@ -311,7 +318,7 @@ jobs:
       - name: Build OFED kernel modules
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run package-build-ofed.yml \
@@ -336,7 +343,7 @@ jobs:
         id: ofed_package_update
         env:
           GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           gh workflow run package-update-kayobe.yml \
@@ -385,7 +392,7 @@ jobs:
 
       - name: Commit OFED package snapshots
         env:
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           snapshot=$(find package-update-artifact -type f -name pulp-repo-versions.yml -print -quit || true)
           if [[ -z "$snapshot" ]]; then
@@ -404,8 +411,8 @@ jobs:
       - name: Create or update the pull request
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SOURCE_BRANCH: ${{ inputs.source_branch }}
-          TARGET_BRANCH: ${{ inputs.target_branch }}
+          SOURCE_BRANCH: ${{ env.SOURCE_BRANCH }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
           pr_number=$(gh pr list \
             --repo stackhpc/stackhpc-kayobe-config \
