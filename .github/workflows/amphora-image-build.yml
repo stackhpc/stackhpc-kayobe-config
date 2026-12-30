@@ -15,6 +15,10 @@ on:
         type: boolean
         required: false
         default: true
+      update_branch:
+        description: Branch on which to update the built image tag
+        type: string
+        required: false
     secrets:
       KAYOBE_VAULT_PASSWORD_CI_BUILDER:
         required: true
@@ -24,6 +28,12 @@ on:
         required: true
       OS_APPLICATION_CREDENTIAL_SECRET:
         required: true
+
+# Do not run overlapping builds that update the same branch. Runs that do not
+# update a branch each have their own group, so are not affected.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.update_branch || github.run_id }}
+  cancel-in-progress: false
 
 env:
   ANSIBLE_FORCE_COLOR: True
@@ -43,15 +53,15 @@ jobs:
     runs-on: ${{ needs.runner-selection.outputs.runner_name_image_build }}
     needs:
       - runner-selection
-    permissions:
-      # Required to dispatch the Amphora image tag update workflow.
-      actions: write
+    permissions: {}
+    outputs:
+      image_tag: ${{ steps.image_tag.outputs.image_tag }}
     steps:
 
       - name: Install Package dependencies
         run: |
           sudo apt update &&
-          sudo apt install -y git unzip nodejs python3-pip python3-venv openssh-server openssh-client jq gh
+          sudo apt install -y git unzip nodejs python3-pip python3-venv openssh-server openssh-client jq
 
       - name: Start the SSH service
         run: |
@@ -278,20 +288,16 @@ jobs:
           OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APPLICATION_CREDENTIAL_SECRET }}
         if: always()
 
-      - name: Trigger Amphora image tag update
-        run: |
-          gh workflow run \
-          update-amphora-image-tag.yml \
-          --repo stackhpc/stackhpc-kayobe-config \
-          --ref "$BRANCH_NAME" \
-          -f amphora_tag="$AMPHORA_TAG"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
-          AMPHORA_TAG: ${{ steps.image_tag.outputs.image_tag }}
-        if: ${{ inputs.create_skc_pr && steps.build_amphora.outcome == 'success' }}
-
-      - name: Display link to Amphora image tag update workflow
-        run: |
-          echo "::notice Amphora image tag update workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/update-amphora-image-tag.yml"
-        if: ${{ inputs.create_skc_pr && steps.build_amphora.outcome == 'success' }}
+  update-amphora-image-tag:
+    name: Update Amphora image tag
+    needs:
+      - amphora-image-build
+    if: inputs.create_skc_pr || inputs.update_branch != ''
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/update-amphora-image-tag.yml
+    with:
+      amphora_tag: ${{ needs.amphora-image-build.outputs.image_tag }}
+      target_branch: ${{ inputs.update_branch }}
+      create_pr: ${{ inputs.update_branch == '' }}

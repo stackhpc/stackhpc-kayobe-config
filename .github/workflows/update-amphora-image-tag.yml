@@ -8,6 +8,27 @@ on:
         description: Octavia Amphora image tag
         type: string
         required: true
+      target_branch:
+        description: Branch to update directly instead of creating a PR
+        type: string
+        required: false
+      create_pr:
+        description: Create a pull request for the changes
+        type: boolean
+        default: true
+  # Called by amphora-image-build.yml, so that a failure to update the tag is
+  # reported as a failure of the image build workflow.
+  workflow_call:
+    inputs:
+      amphora_tag:
+        type: string
+        required: true
+      target_branch:
+        type: string
+        required: false
+      create_pr:
+        type: boolean
+        default: true
 
 jobs:
   propose_amphora_image_tag_update:
@@ -21,7 +42,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ inputs.target_branch || github.ref_name }}
           path: ${{ github.workspace }}/src/kayobe-config
 
       - name: Validate the Amphora image tag
@@ -36,12 +57,59 @@ jobs:
       - name: Update Amphora image tag
         run: |
           sed -i "/^stackhpc_amphora_image_version:/s/.*/stackhpc_amphora_image_version: \"$AMPHORA_TAG\"/" etc/kayobe/stackhpc.yml
-          grep ^stackhpc_amphora_image_version: etc/kayobe/stackhpc.yml
+          # sed succeeds even if nothing matched, so check that the tag was set.
+          if ! grep -xF "stackhpc_amphora_image_version: \"$AMPHORA_TAG\"" etc/kayobe/stackhpc.yml; then
+            echo "::error::Failed to set stackhpc_amphora_image_version in etc/kayobe/stackhpc.yml"
+            exit 1
+          fi
         working-directory: ${{ github.workspace }}/src/kayobe-config
         env:
           AMPHORA_TAG: ${{ inputs.amphora_tag }}
 
+      - name: Validate target branch
+        env:
+          CREATE_PR: ${{ inputs.create_pr }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          if [[ -n "$TARGET_BRANCH" && "$TARGET_BRANCH" =~ (^-|\.{2}|[^A-Za-z0-9._/-]) ]]; then
+            echo "::error::Invalid target branch: $TARGET_BRANCH"
+            exit 1
+          fi
+          if [[ -z "$TARGET_BRANCH" && "$CREATE_PR" != "true" ]]; then
+            echo "::error::Set target_branch or enable create_pr, otherwise the change would be discarded"
+            exit 1
+          fi
+
+      - name: Commit changes directly to the target branch
+        if: inputs.target_branch != '' && !inputs.create_pr
+        env:
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+        run: |
+          git config user.name "stackhpc-ci"
+          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
+          git add etc/kayobe/stackhpc.yml
+          if git diff --cached --quiet; then
+            echo "::notice::The Amphora image tag on $TARGET_BRANCH is already up to date"
+            exit 0
+          fi
+          git commit -m "Bump Octavia Amphora image tag"
+          # Other artifact builds may push to the same branch concurrently.
+          for attempt in $(seq 1 5); do
+            if git fetch origin "$TARGET_BRANCH" &&
+                git rebase "origin/$TARGET_BRANCH" &&
+                git push origin "HEAD:refs/heads/$TARGET_BRANCH"; then
+              exit 0
+            fi
+            git rebase --abort 2>/dev/null || true
+            echo "Attempt $attempt to push to $TARGET_BRANCH failed"
+            sleep $((attempt * 10))
+          done
+          echo "::error::Failed to push the Amphora image tag to $TARGET_BRANCH"
+          exit 1
+        working-directory: ${{ github.workspace }}/src/kayobe-config
+
       - name: Propose changes via PR if required
+        if: inputs.create_pr
         uses: peter-evans/create-pull-request@c0f553fe549906ede9cf27b5156039d195d2ece0 # v8.1.0
         with:
           path: ${{ github.workspace }}/src/kayobe-config
