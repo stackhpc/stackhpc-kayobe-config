@@ -4,8 +4,9 @@ StackHPC OpenStack Releases
 
 StackHPC Kayobe Configuration provides tagged releases to ensure stability and
 consistency in deployments. These releases are created by following the
-workflow below and are processed by SKC release managers. Currently, this
-workflow only supports ``stackhpc/2026.1`` (Gazpacho).
+workflow below and are processed by SKC release managers. The artifact refresh
+workflow currently targets ``stackhpc/2025.1`` and ``stackhpc/2026.1``;
+component availability depends on the child workflows present on each branch.
 
 Release cadence
 ===============
@@ -35,9 +36,9 @@ automates the preparation of a PR containing the refreshed artifacts.
 
 Run it from the release branch and leave ``artifact_branch`` empty to create a
 new preparation branch. The workflow can refresh package snapshots and build
-IPA, host, container, Amphora, and OFED artifacts. The independent image
-builds run in parallel where possible; OFED is started after the host image
-build because the OFED builder VM boots from the new host image.
+the artifact components whose child workflows support preparation-branch
+updates. Components without that interface are reported and skipped rather
+than dispatched with incompatible inputs.
 
 The workflow records the preparation branch and component results in the PR. If
 a component fails or times out, wait for its build to finish or cancel it, then
@@ -56,11 +57,11 @@ For an older release, first backport the workflow changes and all child
 workflow changes it dispatches to that release branch. Check that the release
 has matching workflow inputs, image/version files, package snapshot variable
 names, supported distributions, and required runner/environment
-configuration; do not assume that a 2026.1 workflow can run unchanged against
-an earlier release. In particular, ``stackhpc/2023.1`` does not currently have
-the IPA, Amphora, or OFED workflows used by this automation, so supporting it
-requires porting those build/update workflows (or deliberately excluding those
-components), not just adding the orchestration workflow.
+configuration; do not assume that a newer workflow can run unchanged against
+an earlier release. For example, ``stackhpc/2025.1`` has the build workflows,
+but their older interfaces do not yet support preparation-branch updates, so
+the backported orchestrator currently skips those artifact components and
+refreshes package snapshots only.
 
 Syncing package repositories
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^

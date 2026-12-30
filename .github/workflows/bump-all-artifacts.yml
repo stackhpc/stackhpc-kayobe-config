@@ -8,7 +8,7 @@ on:
         description: Release branch to target with the PR (PR base)
         type: string
         required: true
-        default: stackhpc/2026.1
+        default: stackhpc/2025.1
       artifact_branch:
         description: Existing preparation branch to resume, or leave empty to generate one
         type: string
@@ -74,13 +74,20 @@ jobs:
     permissions:
       # Check for other runs using the same preparation branch.
       actions: read
+      contents: read
     outputs:
       # Space-separated list. No component name is a substring of another, so
       # expressions can use contains() to check for a component.
-      requested: ${{ steps.components.outputs.requested }}
+      requested: ${{ steps.supported.outputs.requested }}
       target_branch: ${{ steps.branch.outputs.target_branch }}
       generated: ${{ steps.branch.outputs.generated }}
     steps:
+      - name: Checkout the release branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: refs/heads/${{ inputs.release_branch }}
+          fetch-depth: 1
+
       - name: Resolve components
         id: components
         env:
@@ -110,6 +117,41 @@ jobs:
             exit 1
           fi
           echo "requested=${requested[*]}" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Skip unsupported components
+        id: supported
+        env:
+          REQUESTED: ${{ steps.components.outputs.requested }}
+        run: |
+          supported=(package)
+          for component in ipa host containers amphora ofed; do
+            if [[ " $REQUESTED " != *" $component "* ]]; then
+              continue
+            fi
+            case "$component" in
+              ipa) workflow=ipa-image-build.yml ;;
+              host) workflow=overcloud-host-image-build.yml ;;
+              containers) workflow=stackhpc-container-image-build.yml ;;
+              amphora) workflow=amphora-image-build.yml ;;
+              ofed) workflow=package-build-ofed.yml ;;
+            esac
+            if [[ ! -f ".github/workflows/$workflow" ]] ||
+                ! grep -Eq '^[[:space:]]+update_branch:' ".github/workflows/$workflow"; then
+              echo "::notice::Skipping $component: $workflow on $RELEASE_BRANCH cannot update a preparation branch"
+              continue
+            fi
+            supported+=("$component")
+          done
+          if [[ " $REQUESTED " == *" package "* ]]; then
+            :
+          else
+            supported=("${supported[@]:1}")
+          fi
+          if [[ "${#supported[@]}" -eq 0 ]]; then
+            echo "::error::None of the selected components are supported on $RELEASE_BRANCH"
+            exit 1
+          fi
+          echo "requested=${supported[*]}" | tee -a "$GITHUB_OUTPUT"
 
       - name: Resolve the preparation branch
         id: branch
