@@ -135,7 +135,7 @@ jobs:
           git commit -m "Bump Pulp repository snapshots"
           git push origin "HEAD:$TARGET_BRANCH"
 
-      - name: Build IPA and deployment images
+      - name: Dispatch independent artifact builds
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
@@ -151,47 +151,6 @@ jobs:
             -f ubuntu-noble=true \
             -f runner_env="$RUNNER_ENV" \
             -f update_branch="$TARGET_BRANCH"
-          for attempt in $(seq 1 60); do
-            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
-              --workflow ipa-image-build.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
-              --limit 20 --json databaseId,createdAt \
-              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
-            if [[ -n "$run_id" ]]; then
-              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
-              break
-            fi
-            sleep 10
-          done
-          test -n "${run_id:-}"
-
-      - name: Wait for IPA tag updates
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
-        run: |
-          sleep 10
-          for attempt in $(seq 1 60); do
-            mapfile -t run_ids < <(gh run list --repo stackhpc/stackhpc-kayobe-config \
-              --workflow update-ipa-image-tags.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
-              --limit 20 --json databaseId,createdAt \
-              --jq "[.[] | select(.createdAt >= \"$IPA_STARTED\")] | .[].databaseId")
-            if [[ "${#run_ids[@]}" -gt 0 ]]; then
-              for run_id in "${run_ids[@]}"; do
-                gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
-              done
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "Timed out waiting for IPA tag updates"
-          exit 1
-
-      - name: Build overcloud host images
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
-          RUNNER_ENV: ${{ env.RUNNER_ENV }}
-        run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           echo "HOST_STARTED=$started" >> "$GITHUB_ENV"
           gh workflow run overcloud-host-image-build.yml \
@@ -203,46 +162,8 @@ jobs:
             -f runner_env="$RUNNER_ENV" \
             -f create_skc_pr=false \
             -f update_branch="$TARGET_BRANCH"
-          for attempt in $(seq 1 60); do
-            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
-              --workflow overcloud-host-image-build.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
-              --limit 20 --json databaseId,createdAt \
-              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
-            if [[ -n "$run_id" ]]; then
-              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
-              break
-            fi
-            sleep 10
-          done
-          test -n "${run_id:-}"
-
-      - name: Wait for overcloud host image tag updates
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
-        run: |
-          sleep 10
-          for attempt in $(seq 1 60); do
-            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
-              --workflow update-overcloud-host-image-tags.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
-              --limit 20 --json databaseId,status,createdAt \
-              --jq "[.[] | select(.createdAt >= \"$HOST_STARTED\" and .status == \"completed\")] | .[0].databaseId // empty")
-            if [[ -n "$run_id" ]]; then
-              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "Timed out waiting for overcloud host image tag updates"
-          exit 1
-
-      - name: Build container images
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
-          RUNNER_ENV: ${{ env.RUNNER_ENV }}
-        run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          echo "CONTAINER_STARTED=$started" >> "$GITHUB_ENV"
           gh workflow run stackhpc-container-image-build.yml \
             --repo stackhpc/stackhpc-kayobe-config \
             --ref "$TARGET_BRANCH" \
@@ -255,25 +176,6 @@ jobs:
             -f push-critical=false \
             -f runner_env="$RUNNER_ENV" \
             -f update_branch="$TARGET_BRANCH"
-          for attempt in $(seq 1 60); do
-            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
-              --workflow stackhpc-container-image-build.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
-              --limit 20 --json databaseId,createdAt \
-              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
-            if [[ -n "$run_id" ]]; then
-              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
-              break
-            fi
-            sleep 10
-          done
-          test -n "${run_id:-}"
-
-      - name: Build the Amphora image
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
-          RUNNER_ENV: ${{ env.RUNNER_ENV }}
-        run: |
           started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           echo "AMPHORA_STARTED=$started" >> "$GITHUB_ENV"
           gh workflow run amphora-image-build.yml \
@@ -282,38 +184,58 @@ jobs:
             -f runner_env="$RUNNER_ENV" \
             -f create_skc_pr=false \
             -f update_branch="$TARGET_BRANCH"
-          for attempt in $(seq 1 60); do
-            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
-              --workflow amphora-image-build.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
-              --limit 20 --json databaseId,createdAt \
-              --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
-            if [[ -n "$run_id" ]]; then
-              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
-              break
-            fi
-            sleep 10
-          done
-          test -n "${run_id:-}"
-
-      - name: Wait for Amphora tag updates
+      - name: Wait for independent artifact builds
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
         run: |
-          sleep 10
-          for attempt in $(seq 1 60); do
-            run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
-              --workflow update-amphora-image-tag.yml --event workflow_dispatch --branch "$TARGET_BRANCH" \
-              --limit 20 --json databaseId,createdAt \
-              --jq "[.[] | select(.createdAt >= \"$AMPHORA_STARTED\")] | .[0].databaseId // empty")
-            if [[ -n "$run_id" ]]; then
-              gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "Timed out waiting for Amphora tag update"
-          exit 1
+          wait_for_run() {
+            local workflow=$1
+            local started=$2
+            for attempt in $(seq 1 60); do
+              run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
+                --workflow "$workflow" --event workflow_dispatch --branch "$TARGET_BRANCH" \
+                --limit 20 --json databaseId,createdAt \
+                --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+              if [[ -n "$run_id" ]]; then
+                gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+                return 0
+              fi
+              sleep 10
+            done
+            echo "Timed out waiting for $workflow"
+            return 1
+          }
+          wait_for_run ipa-image-build.yml "$IPA_STARTED"
+          wait_for_run overcloud-host-image-build.yml "$HOST_STARTED"
+          wait_for_run stackhpc-container-image-build.yml "$CONTAINER_STARTED"
+          wait_for_run amphora-image-build.yml "$AMPHORA_STARTED"
+
+      - name: Wait for image tag updates
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ env.TARGET_BRANCH }}
+        run: |
+          wait_for_run() {
+            local workflow=$1
+            local started=$2
+            for attempt in $(seq 1 60); do
+              run_id=$(gh run list --repo stackhpc/stackhpc-kayobe-config \
+                --workflow "$workflow" --event workflow_dispatch --branch "$TARGET_BRANCH" \
+                --limit 20 --json databaseId,createdAt \
+                --jq "[.[] | select(.createdAt >= \"$started\")] | sort_by(.createdAt) | last | .databaseId // empty")
+              if [[ -n "$run_id" ]]; then
+                gh run watch "$run_id" --repo stackhpc/stackhpc-kayobe-config --exit-status
+                return 0
+              fi
+              sleep 10
+            done
+            echo "Timed out waiting for $workflow"
+            return 1
+          }
+          wait_for_run update-ipa-image-tags.yml "$IPA_STARTED"
+          wait_for_run update-overcloud-host-image-tags.yml "$HOST_STARTED"
+          wait_for_run update-amphora-image-tag.yml "$AMPHORA_STARTED"
 
       - name: Build OFED kernel modules
         env:
