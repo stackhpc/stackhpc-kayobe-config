@@ -87,21 +87,32 @@
     # The indexer may have just been restarted by wazuh-manager.yml. The size of
     # an index is not reported until its shards have been recovered. Continue if the
     # status is still red after 5 minutes, since new shards can not be allocated on a
-    # full disk. Indices with an unknown size are checked for below.
+    # full disk. Indices with an unknown size are checked for below. When calculating
+    # the retention period, also wait for all nodes and replicas to be recovered.
+    # Replicas which can not be allocated, e.g. on a single node, are ignored.
     - name: Wait for the indexer to be ready
       ansible.builtin.uri:
         url: "{{ wazuh_indexer_api_url }}/_cluster/health"
       register: cluster_health
-      until: cluster_health.status == 401 or cluster_health.json.status | default('red') != 'red'
+      until: >-
+        cluster_health.status == 401
+        or (cluster_health.status == 200
+            and cluster_health.json.status != 'red'
+            and (wazuh_indexer_retention_days is not none
+                 or (cluster_health.json.number_of_nodes >= indexer_cluster_nodes | length
+                     and cluster_health.json.initializing_shards == 0
+                     and cluster_health.json.relocating_shards == 0
+                     and cluster_health.json.delayed_unassigned_shards == 0)))
       retries: 30
       delay: 10
       failed_when: cluster_health.status != 200
       check_mode: false
 
-    # cd is the creation date in milliseconds, and ss is the size on disk.
+    # cd is the creation date in milliseconds, ss is the size on disk, and rep is the
+    # number of replicas.
     - name: Query size and age of indices
       ansible.builtin.uri:
-        url: "{{ wazuh_indexer_api_url }}/_cat/indices/{{ wazuh_indexer_retention_index_patterns | join(',') }}?format=json&bytes=b&h=index,status,health,cd,ss"
+        url: "{{ wazuh_indexer_api_url }}/_cat/indices/{{ wazuh_indexer_retention_index_patterns | join(',') }}?format=json&bytes=b&h=index,status,health,cd,ss,pri.store.size,rep"
       register: index_stats
       check_mode: false
 
@@ -138,6 +149,31 @@
     - name: Calculate retention period from disk size
       when: wazuh_indexer_retention_days is none
       block:
+        # The disks of missing nodes would not be counted, which makes the
+        # retention period too short.
+        - name: Check that all nodes have joined the indexer cluster
+          ansible.builtin.assert:
+            that: cluster_health.json.number_of_nodes | int >= indexer_cluster_nodes | length
+            fail_msg: >-
+              The retention period can not be calculated because only
+              {{ cluster_health.json.number_of_nodes }} of
+              {{ indexer_cluster_nodes | length }} nodes in indexer_cluster_nodes
+              have joined the indexer cluster. Fix the missing nodes, or set
+              wazuh_indexer_retention_days explicitly.
+
+        # The files of a shard are on disk before it is recovered or moved, but are
+        # not included in the size of the index.
+        - name: Check that the indexer is not recovering or moving shards
+          ansible.builtin.assert:
+            that:
+              - cluster_health.json.initializing_shards == 0
+              - cluster_health.json.relocating_shards == 0
+              - cluster_health.json.delayed_unassigned_shards == 0
+            fail_msg: >-
+              The retention period can not be calculated because the indexer is still
+              recovering or moving shards. Try again later, or set wazuh_indexer_retention_days
+              explicitly.
+
         # The space used by these indices would be counted as other data, which
         # makes the retention period too short. Ignore indices created today, since
         # they may not have been allocated if the disk is full. This includes ones
@@ -180,6 +216,7 @@
           ansible.builtin.uri:
             url: "{{ wazuh_indexer_api_url }}/_nodes/data:true/stats/fs"
           register: fs_stats
+          failed_when: fs_stats is failed or fs_stats.json._nodes.failed > 0
           check_mode: false
 
         - name: Calculate disk usage
@@ -198,17 +235,20 @@
             # indices managed by another policy for days which have no others, i.e.
             # when this policy is taking over from it. Skip indices with an unknown
             # or partial size, i.e. those which are closed or have shards which are
-            # not available.
+            # not available. Include replicas which are not allocated, e.g. because
+            # the disk is full, if there are enough nodes for them.
             retention_daily_sizes: >-
               {%- set managed_days = {} -%}
               {%- set other_days = {} -%}
               {%- set today = now(utc=true).strftime('%Y.%m.%d') -%}
               {%- for index in index_stats.json if index.status == 'open' and index.health != 'red' and index.ss is not none -%}
-              {%-   set day = index.index | regex_search('[0-9]{4}[.][0-9]{2}[.][0-9]{2}$')
+              {%-   set day = index.index | regex_search('[0-9]{4}[.][0-9]{2}[.][0-9]{2}')
                               or '%Y.%m.%d' | strftime(index.cd | int // 1000, utc=true) -%}
               {%-   if day < today -%}
               {%-     set days = other_days if index.index in retention_other_policy_indices else managed_days -%}
-              {%-     set _ = days.update({day: days.get(day, 0) + index.ss | int}) -%}
+              {%-     set copies = 1 + [index.rep | int, fs_stats.json.nodes | length - 1] | min -%}
+              {%-     set size = [index.ss | int, index['pri.store.size'] | int * copies] | max -%}
+              {%-     set _ = days.update({day: days.get(day, 0) + size}) -%}
               {%-   endif -%}
               {%- endfor -%}
               {{ (other_days | combine(managed_days) | dictsort | map(attribute=1) | list)[-(wazuh_indexer_retention_sample_days | int) :] }}
@@ -236,7 +276,10 @@
               {{ retention_disk_total | int * wazuh_indexer_retention_disk_percent | int / 100
                  - retention_other_used | int }}
             daily: "{{ (retention_daily_sizes | sum) / (retention_daily_sizes | length) }}"
-          when: retention_daily_sizes | length >= wazuh_indexer_retention_min_sample_days | int
+          # No more than wazuh_indexer_retention_sample_days are available.
+          when: >-
+            retention_daily_sizes | length
+            >= [wazuh_indexer_retention_min_sample_days | int, wazuh_indexer_retention_sample_days | int] | min
 
         - name: Show disk usage
           ansible.builtin.debug:
@@ -359,6 +402,30 @@
           closed: {{ retention_indices.closed | join(', ') }}
       when: retention_indices.closed | length > 0
 
+    # The policy can only use the creation date.
+    - name: Warn about indices which are older than their creation date
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: These indices contain data older than {{ retention_days }} days,
+          but were created more recently, e.g. because they were migrated. They will
+          not be deleted until {{ retention_days }} days after they were created, and
+          the disk may fill up before then. Delete them manually if they are not
+          needed: {{ recreated | join(', ') }}
+      vars:
+        expired_before: "{{ (now().timestamp() | int - retention_days | int * 86400) * 1000 }}"
+        oldest_day: "{{ '%Y.%m.%d' | strftime(now().timestamp() | int - (retention_days | int + 1) * 86400, utc=true) }}"
+        recreated: >-
+          {%- set names = [] -%}
+          {%- for index in index_stats.json
+                if index.cd | int >= expired_before | int and index.index not in retention_other_policy_indices -%}
+          {%-   set name = index.index -%}
+          {%-   if (name | regex_search('[0-9]{4}[.][0-9]{2}[.][0-9]{2}') or oldest_day) < oldest_day -%}
+          {%-     set _ = names.append(name) -%}
+          {%-   endif -%}
+          {%- endfor -%}
+          {{ names }}
+      when: recreated | length > 0
+
     - name: Show indices which have already expired
       ansible.builtin.debug:
         msg:
@@ -401,6 +468,8 @@
       changed_when: true
       when: put_policy.status | default(0) in [403, 429]
 
+    # Writes may still be blocked if expired indices were only just deleted. When
+    # retrying, some indices may already have a policy, which is not an error.
     - name: Apply policy to existing indices
       ansible.builtin.uri:
         url: "{{ wazuh_indexer_api_url }}/_plugins/_ism/{{ item.0 }}/{{ item.1 | join(',') }}"
@@ -409,7 +478,14 @@
           policy_id: "{{ wazuh_indexer_retention_policy_id }}"
       register: apply_result
       changed_when: true
-      failed_when: apply_result is failed or apply_result.json.failures | default(false)
+      vars:
+        failed_indices: >-
+          {{ apply_result.json.failed_indices | default([])
+             | rejectattr('reason', 'search', 'already has a policy') | list }}
+      failed_when: apply_result is failed or failed_indices | length > 0
+      until: apply_result is succeeded and failed_indices | length == 0
+      retries: 12
+      delay: 10
       loop: >-
         {{ ['add'] | product(retention_indices.add | batch(50)) | list
            + ['change_policy'] | product(retention_indices.change_policy | batch(50)) | list }}

@@ -107,9 +107,35 @@
       register: indexer_config_warning
       tags: prechecks
 
+    # Versions of the wazuh-ansible role before 4.9.0 did not set signed-by, which
+    # conflicts with the repository added by newer versions. Installed packages can
+    # not be queried if both are present, so do this first.
+    - name: Remove unsigned package repository left by older versions of the role
+      ansible.builtin.apt_repository:
+        repo: deb https://packages.wazuh.com/4.x/apt/ stable main
+        state: absent
+        update_cache: false
+      when: ansible_facts.os_family == 'Debian'
+
     - name: Gather installed package versions
-      ansible.builtin.package_facts:
       tags: prechecks
+      block:
+        - name: Gather installed package versions
+          ansible.builtin.package_facts:
+
+        # Older versions of Ansible only log a warning if the query fails.
+        - name: Check that some packages were found
+          ansible.builtin.assert:
+            that: ansible_facts.packages | length > 0
+            fail_msg: No packages were found.
+      rescue:
+        - name: Fail if the installed packages can not be queried
+          ansible.builtin.fail:
+            msg: >-
+              Could not query the installed packages: {{ ansible_failed_result.msg | default('Unknown error.') }}
+              On Ubuntu, this happens if there are conflicting entries for the Wazuh
+              package repository in /etc/apt/sources.list.d. Running this playbook in
+              full removes the entry left by older versions of the wazuh-ansible role.
 
     # This happens if the packages were upgraded outside of this playbook, e.g.
     # by a package update. The configuration files would be replaced with ones for
@@ -165,15 +191,6 @@
         file: wazuh
         state: absent
       when: ansible_facts.os_family == 'RedHat'
-
-    # The same versions of the role did not set signed-by, which conflicts with the
-    # repository added by newer versions.
-    - name: Remove unsigned package repository left by older versions of the role
-      ansible.builtin.apt_repository:
-        repo: deb https://packages.wazuh.com/4.x/apt/ stable main
-        state: absent
-        update_cache: false
-      when: ansible_facts.os_family == 'Debian'
   roles:
     - role: wazuh-ansible/wazuh-ansible/roles/wazuh/wazuh-indexer
     - role: wazuh-ansible/wazuh-ansible/roles/wazuh/ansible-wazuh-manager

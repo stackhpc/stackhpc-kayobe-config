@@ -465,11 +465,26 @@ retention period if you need to keep alerts for a certain time. If the disk is t
 small, ``wazuh-manager.yml`` fails at this step, after Wazuh has been deployed.
 
 The calculation fails, rather than deleting too much, if older indices are closed or
-unavailable, or if the Wazuh manager has a large amount of data queued for the
+unavailable, if any nodes are missing from the indexer cluster or it is still
+recovering, or if the Wazuh manager has a large amount of data queued for the
 indexer. Fix the problem, or use a fixed retention period.
 
+The age of an index is based on when it was created in the indexer. Indices which
+were migrated or reindexed recently are kept for the full retention period from then,
+even if the alerts are older. The playbook warns about these, since they may fill the
+disk.
+
+.. warning::
+
+   Restoring an index from a snapshot keeps its original creation date, so it is
+   deleted again if it is older than the retention period. To keep it, restore it
+   with a name which does not start with ``wazuh-alerts-``.
+
 Retention is configured using the first host in the ``wazuh-manager`` group. Any
-other hosts must be part of the same indexer cluster.
+other hosts must be part of the same indexer cluster. If there is more than one
+indexer node, ``indexer_cluster_nodes`` must list all of them, including any which
+only store data. Otherwise, a missing node is not detected, and alerts may be deleted
+too early because its disk is not counted.
 
 The calculation is only done when the playbook is run. Run it again after a few
 weeks on a new deployment, and whenever the disk size or the amount of alerts
