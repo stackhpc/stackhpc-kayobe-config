@@ -26,6 +26,10 @@ on:
         description: Propose PR to SKC
         type: boolean
         default: true
+      update_branch:
+        description: Branch on which to update the built image tags
+        type: string
+        required: false
     secrets:
       KAYOBE_VAULT_PASSWORD_CI_BUILDER:
         required: true
@@ -35,6 +39,12 @@ on:
         required: true
       OS_APPLICATION_CREDENTIAL_SECRET:
         required: true
+
+# Do not run overlapping builds that update the same branch. Runs that do not
+# update a branch each have their own group, so are not affected.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.update_branch || github.run_id }}
+  cancel-in-progress: false
 
 env:
   ANSIBLE_FORCE_COLOR: True
@@ -51,8 +61,7 @@ jobs:
     runs-on: ${{ needs.runner-selection.outputs.runner_name_image_build }}
     needs:
       - runner-selection
-    permissions:
-      actions: write
+    permissions: {}
     outputs:
       host_image_tag: ${{ steps.host_image_tag.outputs.host_image_tag }}
       openstack_release: ${{ steps.openstack_release.outputs.openstack_release }}
@@ -101,8 +110,7 @@ jobs:
     needs:
       - runner-selection
       - create-tag
-    permissions:
-      actions: write
+    permissions: {}
     steps:
       - name: Display overcloud host image tag
         run: |
@@ -116,7 +124,7 @@ jobs:
       - name: Install Package dependencies
         run: |
           sudo apt update &&
-          sudo apt install -y git unzip nodejs python3-pip python3-venv openssh-server openssh-client jq gh
+          sudo apt install -y git unzip nodejs python3-pip python3-venv openssh-server openssh-client jq
 
       - name: Start the SSH service
         run: |
@@ -432,24 +440,42 @@ jobs:
           OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APPLICATION_CREDENTIAL_SECRET }}
         if: always()
 
-      - name: Trigger update overcloud host image tags
-        run: |
-          gh workflow run \
-          update-overcloud-host-image-tags.yml \
-          --repo stackhpc/stackhpc-kayobe-config \
-          --ref $BRANCH_NAME \
-          $(if [[ "${{ inputs.rocky10 }}" == "true" ]]; then echo "-f rocky10_tag=${{ needs.create-tag.outputs.host_image_tag }}"; fi) \
-          $(if [[ "${{ inputs.ubuntu-noble }}" == "true" ]]; then echo "-f ubuntu_noble_tag=${{ needs.create-tag.outputs.host_image_tag }}"; fi)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
-        if: inputs.create_skc_pr
+  update-overcloud-host-image-tags:
+    name: Update overcloud host image tags
+    needs:
+      - overcloud-host-image-build
+      - overcloud-host-image-build-aarch64
+      - create-tag
+    # Build jobs for distributions that were not selected are skipped. They are
+    # also skipped if there is no tag, in which case there is nothing to update.
+    if: >-
+      !cancelled() &&
+      needs.create-tag.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      (inputs.create_skc_pr || inputs.update_branch != '')
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/update-overcloud-host-image-tags.yml
+    with:
+      rocky10_tag: ${{ inputs.rocky10 && needs.create-tag.outputs.host_image_tag || '' }}
+      rocky10_aarch64_tag: ${{ inputs.rocky10-aarch64 && needs.create-tag.outputs.host_image_tag || '' }}
+      ubuntu_noble_tag: ${{ inputs.ubuntu-noble && needs.create-tag.outputs.host_image_tag || '' }}
+      target_branch: ${{ inputs.update_branch }}
+      create_pr: ${{ inputs.update_branch == '' }}
 
-      - name: Display link to update overcloud host image tags workflows
-        run: |
-          echo "::notice Overcloud host image promote workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/update-overcloud-host-image-tags.yml"
-        if: inputs.create_skc_pr
-
+  notify-failure:
+    name: Notify Slack of failure
+    needs:
+      - create-tag
+      - overcloud-host-image-build
+      - overcloud-host-image-build-aarch64
+      - update-overcloud-host-image-tags
+    if: failure() && github.repository == 'stackhpc/stackhpc-kayobe-config' && inputs.create_skc_pr
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
       - name: Send message to Slack via Workflow Builder
         uses: slackapi/slack-github-action@af78098f536edbc4de71162a307590698245be95 # v3.0.1
         with:
@@ -471,7 +497,6 @@ jobs:
           MESSAGE: "SKC overcloud host image build failed :sob:"
           RESULTS_URL: "N/A"
           WORKFLOW_URL: "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-        if: failure() && inputs.create_skc_pr
 
   overcloud-host-image-build-aarch64:
     name: Build aarch64 overcloud host images
@@ -483,8 +508,7 @@ jobs:
     needs:
       - runner-selection
       - create-tag
-    permissions:
-      actions: write
+    permissions: {}
     steps:
       - name: Display overcloud host image tag
         run: |
@@ -498,7 +522,7 @@ jobs:
       - name: Install Package dependencies
         run: |
           sudo apt update &&
-          sudo apt install -y git unzip nodejs python3-pip python3-venv openssh-server openssh-client jq gh
+          sudo apt install -y git unzip nodejs python3-pip python3-venv openssh-server openssh-client jq
 
       - name: Start the SSH service
         run: |
@@ -731,20 +755,3 @@ jobs:
           OS_APPLICATION_CREDENTIAL_ID: ${{ secrets.OS_APPLICATION_CREDENTIAL_ID }}
           OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APPLICATION_CREDENTIAL_SECRET }}
         if: always()
-
-      - name: Trigger update overcloud host image tags
-        run: |
-          gh workflow run \
-          update-overcloud-host-image-tags.yml \
-          --repo stackhpc/stackhpc-kayobe-config \
-          --ref $BRANCH_NAME \
-          $(if [[ "${{ inputs.rocky10-aarch64 }}" == "true" ]]; then echo "-f rocky10_aarch64_tag=${{ needs.create-tag.outputs.host_image_tag }}"; fi)
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH_NAME: ${{ github.head_ref || github.ref_name }}
-        if: inputs.create_skc_pr
-
-      - name: Display link to update overcloud host image tags workflows
-        run: |
-          echo "::notice Overcloud host image promote workflow: https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/update-overcloud-host-image-tags.yml"
-        if: inputs.create_skc_pr
