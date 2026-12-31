@@ -50,6 +50,16 @@ on:
         options:
           - SMS Lab
           - Leafcloud
+      update_branch:
+        description: Branch on which to update the built image tags
+        type: string
+        required: false
+
+# Do not run overlapping builds that update the same branch. Runs that do not
+# update a branch each have their own group, so are not affected.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.update_branch || github.run_id }}
+  cancel-in-progress: false
 
 env:
   ANSIBLE_FORCE_COLOR: True
@@ -74,6 +84,33 @@ jobs:
             echo "At least one of overcloud or seed must be selected"
             exit 1
           fi
+          if [[ -n "$UPDATE_BRANCH" ]]; then
+            if [[ "$UPDATE_BRANCH" =~ (^-|\.{2}|[^A-Za-z0-9._/-]) ]]; then
+              echo "::error::Invalid update branch: $UPDATE_BRANCH"
+              exit 1
+            fi
+            # The tags in kolla-image-tags.yml apply to all images, so they must
+            # not be changed to a tag that only exists for some of them.
+            if [[ -n "$REGEXES" ]]; then
+              echo "::error::update_branch cannot be used with regexes, since only some images would have the new tag"
+              exit 1
+            fi
+            if [[ "$PUSH" != "true" ]]; then
+              echo "::error::update_branch requires push to be enabled"
+              exit 1
+            fi
+            # The openstack tag is shared by the overcloud and seed images.
+            if [[ "$OVERCLOUD" != "true" || "$SEED" != "true" ]]; then
+              echo "::error::update_branch requires both overcloud and seed to be enabled, since their images share a tag"
+              exit 1
+            fi
+          fi
+        env:
+          OVERCLOUD: ${{ inputs.overcloud }}
+          PUSH: ${{ inputs.push }}
+          REGEXES: ${{ inputs.regexes }}
+          SEED: ${{ inputs.seed }}
+          UPDATE_BRANCH: ${{ inputs.update_branch }}
 
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -435,3 +472,57 @@ jobs:
       - name: Display link to container image repository sync workflows
         run: |
           echo "::notice Container image repository sync workflows: https://github.com/stackhpc/stackhpc-release-train/actions/workflows/container-sync.yml"
+
+  update-kolla-image-tags:
+    name: Update Kolla image tags
+    needs:
+      - generate-tag
+      - container-image-build
+      - create-manifests
+    # NOTE: Only update the tags after a full build in which every image was
+    # built and pushed. Manifests are only created for Rocky Linux.
+    if: >-
+      !cancelled() &&
+      inputs.update_branch != '' &&
+      needs.container-image-build.result == 'success' &&
+      (needs.create-manifests.result == 'success' || !inputs.rocky-linux-10)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout target branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.update_branch }}
+
+      - name: Update Kolla image tags
+        env:
+          IMAGE_TAG: ${{ needs.generate-tag.outputs.datetime_tag }}
+          OPENSTACK_RELEASE: ${{ needs.generate-tag.outputs.openstack_release }}
+          UPDATE_ROCKY_TAGS: ${{ inputs.rocky-linux-10 }}
+          UPDATE_UBUNTU_TAGS: ${{ inputs.ubuntu-noble }}
+          UPDATE_BRANCH: ${{ inputs.update_branch }}
+        run: |
+          # update_tag DISTRO
+          # The openstack tag applies to both the overcloud and seed images.
+          update_tag() {
+            local tag="$OPENSTACK_RELEASE-$1-$IMAGE_TAG"
+            sed -i "/^  openstack:/,/^  [^ ]/ s|^    $1:.*|    $1: $tag|" etc/kayobe/kolla-image-tags.yml
+            # sed succeeds even if nothing matched, so check that the tag was set.
+            if [[ "$(distro=$1 yq '.kolla_image_tags.openstack[strenv(distro)]' etc/kayobe/kolla-image-tags.yml)" != "$tag" ]]; then
+              echo "::error::Failed to set the openstack tag for $1 in etc/kayobe/kolla-image-tags.yml"
+              exit 1
+            fi
+          }
+          if [[ "$UPDATE_ROCKY_TAGS" == "true" ]]; then
+            update_tag rocky-10
+          fi
+          if [[ "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
+            update_tag ubuntu-noble
+          fi
+          # Tags set for individual images take precedence over the openstack tag.
+          overrides=$(yq '.kolla_image_tags | keys | .[] | select(. != "openstack")' etc/kayobe/kolla-image-tags.yml | xargs)
+          if [[ -n "$overrides" ]]; then
+            echo "::warning::These images have their own tags in etc/kayobe/kolla-image-tags.yml, so will not use the new images: $overrides"
+          fi
+          tools/commit-and-push.sh "$UPDATE_BRANCH" "Bump Kolla image tags" etc/kayobe/kolla-image-tags.yml
