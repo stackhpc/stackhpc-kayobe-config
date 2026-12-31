@@ -726,6 +726,9 @@ jobs:
         run: |
           source "$HELPERS"
           result=0
+          # Used to check that the snapshots did not change during the builds.
+          fetch "$TARGET_BRANCH"
+          snapshots_hash > "$STATE_DIR/dispatched.hash"
           # The OFED build has to wait for the host images, so dispatch them
           # first to get ahead of the other builds in the runner queue.
           if requested host && [[ "$SNAPSHOTS_READY" == "true" ]]; then
@@ -908,13 +911,17 @@ jobs:
               [[ "$(snapshots_hash)" != "$(< "$STATE_DIR/snapshots.hash")" ]]; then
             touch "$STATE_DIR/package.changed"
           fi
-          if [[ -f "$STATE_DIR/package.changed" ]]; then
+          # Mark successful builds as outdated if they used older snapshots.
+          mark_outdated() {
             update_state '($ENV.SNAPSHOT_DEPENDENTS | split(" ")) as $dependents |
               with_entries(
                 if (.key | IN($dependents[])) and .value.status == "success" then
                   .value.status = "outdated" |
                   .value.detail = "built before the latest package snapshots"
                 else . end)'
+          }
+          if [[ -f "$STATE_DIR/package.changed" ]]; then
+            mark_outdated
           fi
           for component in $COMPONENTS; do
             update_state \
@@ -924,6 +931,10 @@ jobs:
               --arg url "$(run_url "$component")" \
               '.[$component] = {status: $status, detail: $detail, url: $url, bump_run: $ENV.GITHUB_RUN_ID}'
           done
+          if [[ -f "$STATE_DIR/dispatched.hash" ]] &&
+              [[ "$(snapshots_hash)" != "$(< "$STATE_DIR/dispatched.hash")" ]]; then
+            mark_outdated
+          fi
 
           range="origin/$RELEASE_BRANCH..origin/$TARGET_BRANCH"
           commits=$(git log --no-merges --reverse --format='- %s (%h)' "$range")
