@@ -319,9 +319,6 @@ jobs:
       - name: Fail if any images have critical vulnerabilities
         run: if [ $(wc -l < image-build-logs/image-scan-output/critical-images.txt) -gt 0 ]; then exit 1; fi
         if: ${{ !inputs.push-critical }}
-        # FIXME: Remove this once the current container CVEs are resolved so
-        # vulnerability failures prevent pushing images again.
-        continue-on-error: true
 
       - name: Copy clean images to push-attempt-images list
         run: cp image-build-logs/image-scan-output/clean-images.txt image-build-logs/push-attempt-images.txt
@@ -532,8 +529,6 @@ jobs:
         env:
           IMAGE_TAG: ${{ needs.generate-tag.outputs.datetime_tag }}
           OPENSTACK_RELEASE: ${{ needs.generate-tag.outputs.openstack_release }}
-          UPDATE_SEED_TAGS: ${{ inputs.seed }}
-          UPDATE_OVERCLOUD_TAGS: ${{ inputs.overcloud }}
           UPDATE_ROCKY_TAGS: ${{ inputs.rocky-linux-10 }}
           UPDATE_ROCKY_9_TAGS: ${{ inputs.rocky-linux-9 }}
           UPDATE_UBUNTU_TAGS: ${{ inputs.ubuntu-noble }}
@@ -554,25 +549,15 @@ jobs:
               exit 1
             fi
           }
-          if [[ "$UPDATE_OVERCLOUD_TAGS" == "true" && "$UPDATE_ROCKY_9_TAGS" == "true" ]]; then
+          # The openstack tag applies to both the overcloud and seed images.
+          if [[ "$UPDATE_ROCKY_9_TAGS" == "true" ]]; then
             update_tag openstack rocky-9 "$rocky_9_tag"
           fi
-          if [[ "$UPDATE_OVERCLOUD_TAGS" == "true" && "$UPDATE_ROCKY_TAGS" == "true" ]]; then
+          if [[ "$UPDATE_ROCKY_TAGS" == "true" ]]; then
             update_tag openstack rocky-10 "$rocky_10_tag"
           fi
-          if [[ "$UPDATE_OVERCLOUD_TAGS" == "true" && "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
+          if [[ "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
             update_tag openstack ubuntu-noble "$ubuntu_tag"
-          fi
-          if grep -q '^  bifrost:' etc/kayobe/kolla-image-tags.yml; then
-            if [[ "$UPDATE_SEED_TAGS" == "true" && "$UPDATE_ROCKY_9_TAGS" == "true" ]]; then
-              update_tag bifrost rocky-9 "$rocky_9_tag"
-            fi
-            if [[ "$UPDATE_SEED_TAGS" == "true" && "$UPDATE_ROCKY_TAGS" == "true" ]]; then
-              update_tag bifrost rocky-10 "$rocky_10_tag"
-            fi
-            if [[ "$UPDATE_SEED_TAGS" == "true" && "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
-              update_tag bifrost ubuntu-noble "$ubuntu_tag"
-            fi
           fi
           git config user.name "stackhpc-ci"
           git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
