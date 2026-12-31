@@ -1013,6 +1013,44 @@ scope of the upgrade:
 
    kayobe overcloud service upgrade --tags keystone
 
+Removing Relocated Containers
+-----------------------------
+
+Some services may run on different hosts after the upgrade depending on
+how the configuration changed between releases. The upgrade does not remove
+the old containers, so they keep running the previous release and may still
+be given work.
+
+.. warning::
+
+   Only follow these steps once **all** hosts have been upgraded, and do not use
+   ``--limit``. If some hosts have not been upgraded yet, containers that are
+   still needed may be listed for removal. The playbook does not run
+   automatically by default.
+
+For Cinder, if your deployment moved from single volume host to multiple volume hosts,
+and added ``cinder_cluster_name``, existing volumes are still assigned to the old host
+and the playbook will not fix things by itself. Assign them to the new host before
+removing the old containers.
+
+.. code-block:: console
+
+   docker exec cinder_api cinder-manage volume update_host --currenthost <old host> --newhost <new host>
+
+Remove the old containers. The playbook lists the containers it has found and
+asks for confirmation before removing them:
+
+.. code-block:: console
+
+   kayobe playbook run $KAYOBE_CONFIG_PATH/ansible/maintenance/remove-relocated-containers.yml
+
+Cinder will still list the services that were removed as ``down``. To remove
+each of them from the list:
+
+.. code-block:: console
+
+   docker exec cinder_api cinder-manage service remove <service> <old host>
+
 Updating the Octavia Amphora Image
 ----------------------------------
 
