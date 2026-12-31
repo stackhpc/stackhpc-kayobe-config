@@ -24,9 +24,10 @@ on:
         type: boolean
         default: true
       image_tag:
-        description: Tag to promote
+        description: Tag to promote. Defaults to the tags in configuration.
         type: string
-        required: true
+        required: false
+        default: ''
 env:
   ANSIBLE_FORCE_COLOR: True
 jobs:
@@ -89,6 +90,30 @@ jobs:
           source src/kayobe-config/kayobe-env --environment ci-builder &&
           kayobe control host bootstrap
 
+      # The tags default to those in configuration, so that images can be
+      # promoted automatically by stackhpc-promote.yml.
+      - name: Determine IPA image tags
+        id: image_tags
+        run: |
+          for image in rocky_9 rocky_9_aarch64 rocky_10 rocky_10_aarch64 ubuntu_noble; do
+            variable="stackhpc_${image%_aarch64}_ipa_image_version"
+            if [[ "$image" == *_aarch64 ]]; then
+              variable="${variable}_aarch64"
+            fi
+            tag=$OVERRIDE_TAG
+            if [[ -z "$tag" ]]; then
+              tag=$(awk -v key="$variable:" '$1 == key { print $2 }' etc/kayobe/pulp-ipa-image-versions.yml | tr -d '"')
+            fi
+            if [[ -z "$tag" ]]; then
+              echo "::error::$variable was not found in etc/kayobe/pulp-ipa-image-versions.yml"
+              exit 1
+            fi
+            echo "$image=$tag" | tee -a "$GITHUB_OUTPUT"
+          done
+        working-directory: src/kayobe-config
+        env:
+          OVERRIDE_TAG: ${{ inputs.image_tag }}
+
       - name: Promote Rocky Linux 9 IPA image artifact
         run: |
           source venvs/kayobe/bin/activate &&
@@ -99,7 +124,7 @@ jobs:
           -e os_distribution='rocky' \
           -e os_release='9'
         env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
+          ARTIFACT_TAG: ${{ steps.image_tags.outputs.rocky_9 }}
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: inputs.rocky9
 
@@ -112,7 +137,7 @@ jobs:
           -e repository_name="ipa-images-${{ steps.openstack_release.outputs.openstack_release }}-rocky-9-aarch64" \
           -e pulp_base_path="ipa-images/${{ steps.openstack_release.outputs.openstack_release }}/rocky/9/aarch64"
         env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
+          ARTIFACT_TAG: ${{ steps.image_tags.outputs.rocky_9_aarch64 }}
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: inputs.rocky9-aarch64
 
@@ -126,7 +151,7 @@ jobs:
           -e os_distribution='rocky' \
           -e os_release='10'
         env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
+          ARTIFACT_TAG: ${{ steps.image_tags.outputs.rocky_10 }}
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: inputs.rocky10
 
@@ -139,7 +164,7 @@ jobs:
           -e repository_name="ipa-images-${{ steps.openstack_release.outputs.openstack_release }}-rocky-10-aarch64" \
           -e pulp_base_path="ipa-images/${{ steps.openstack_release.outputs.openstack_release }}/rocky/10/aarch64"
         env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
+          ARTIFACT_TAG: ${{ steps.image_tags.outputs.rocky_10_aarch64 }}
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: inputs.rocky10-aarch64
 
@@ -153,6 +178,6 @@ jobs:
           -e os_distribution='ubuntu' \
           -e os_release='noble'
         env:
-          ARTIFACT_TAG: ${{ inputs.image_tag }}
+          ARTIFACT_TAG: ${{ steps.image_tags.outputs.ubuntu_noble }}
           KAYOBE_VAULT_PASSWORD: ${{ secrets.KAYOBE_VAULT_PASSWORD_CI_BUILDER }}
         if: inputs.ubuntu-noble
