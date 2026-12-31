@@ -559,6 +559,12 @@ jobs:
           if [[ "$UPDATE_UBUNTU_TAGS" == "true" ]]; then
             update_tag openstack ubuntu-noble "$ubuntu_tag"
           fi
+          # Tags set for individual images take precedence over the openstack tag.
+          overrides=$(sed -nE '/^kolla_image_tags:/,$ s/^  ([^ :#]+):.*/\1/p' etc/kayobe/kolla-image-tags.yml |
+            grep -vx openstack | xargs || true)
+          if [[ -n "$overrides" ]]; then
+            echo "::warning::These images have their own tags in etc/kayobe/kolla-image-tags.yml, so will not use the new images: $overrides"
+          fi
           git config user.name "stackhpc-ci"
           git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
           git add etc/kayobe/kolla-image-tags.yml
