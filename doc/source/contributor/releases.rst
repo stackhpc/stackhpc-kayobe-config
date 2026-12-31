@@ -57,7 +57,8 @@ OFED version changes, such as a new DOCA version or Rocky minor release, remain
 intentional configuration changes and must be made on the preparation branch
 before resuming the relevant components.
 
-Before merging, run the promotion workflows for the refreshed artifacts.
+Merging the PR triggers the promotion workflows for the refreshed artifacts, via
+``stackhpc-promote.yml``. After merging, check that they succeed.
 
 For an older release, first backport the workflow changes and all child
 workflow changes it dispatches to that release branch. Check that the release
