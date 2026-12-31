@@ -327,3 +327,56 @@ services following deployment, to do this run the following Kayobe command.
 .. code-block:: console
 
     kayobe overcloud service reconfigure -t grafana,prometheus
+
+SNMP Exporter
+=============
+
+SNMP Exporter runs on the seed VM and collects interface metrics and Priority
+Flow Control (PFC) counters from switches. The ``pfc_mib`` module reports
+``ieee8021PfcRequests`` and ``ieee8021PfcIndications`` per interface.
+
+Add the switches to the ``snmp_exporter_targets`` group in the environment
+inventory. For example, use an existing switch group as a child:
+
+.. code-block:: ini
+
+    [snmp_exporter_targets:children]
+    hs-switches
+
+Prometheus uses the inventory hostname as the instance label. Set
+``snmp_exporter_target_address`` in host vars if the seed needs to use a
+different switch address.
+
+Enable the exporter in ``stackhpc-monitoring.yml`` for the environment:
+
+.. code-block:: yaml
+
+    stackhpc_enable_snmp_exporter: true
+
+The bundled ``public_v2`` profile is used by default. To use a different
+community or SNMPv3, set ``stackhpc_snmp_exporter_auth`` to an SNMP Exporter
+auth profile and reference Vault variables for credentials. For example:
+
+.. code-block:: yaml
+
+    stackhpc_snmp_exporter_auth:
+      version: 2
+      community: "{{ vault_snmp_switch_community }}"
+
+By default, the exporter listens on TCP port 9116 on the seed's overcloud admin
+network. The StackHPC seed firewall rules allow access from ``monitoring``
+hosts on that network. The seed needs to reach the switches over UDP port 161.
+
+Apply the firewall configuration then deploy the seed container and reconfigure
+Prometheus:
+
+.. code-block:: console
+
+    kayobe seed host configure -t firewall
+    kayobe seed service deploy -t manage-containers
+    kayobe overcloud service reconfigure -t prometheus
+
+To change the PFC module, update ``containers/snmp_exporter/generator.yml``
+and regenerate ``pfc.yml`` using the SNMP Exporter v0.25.0 generator with
+IEEE8021-PFC-MIB and IF-MIB available. Kayobe deploys the generated ``pfc.yml``
+and the rendered ``auth.yml`` to the seed.

@@ -86,7 +86,7 @@ stackhpc_firewalld_rules_debug: |
     {% if rule.service is defined %}
     {% set _ = stackhpc_firewalld_services_debug.append(rule.service + ' ' + rule.state + ' ' + rule.zone | default()) %}
     {% else %}
-    {% set _ = stackhpc_firewalld_services_debug.append(rule.port + ' ' + rule.state + ' ' + rule.zone | default()) %}
+    {% set _ = stackhpc_firewalld_services_debug.append((rule.port | default(rule.rich_rule)) + ' ' + rule.state + ' ' + rule.zone | default()) %}
     {% endif %}
     {% endfor %}
     {{ stackhpc_firewalld_services_debug | list }}
@@ -334,6 +334,20 @@ stackhpc_seed_firewalld_rules_template:
         network: "{{ provision_oc_net_name }}"
         state: enabled
     enabled: "{{ stackhpc_enable_redfish_exporter | default(false) }}"
+
+  # Restrict access to the SNMP proxy to the Prometheus hosts.
+  - rules: |
+      {% set rules = [] %}
+      {% for host in groups.get('monitoring', []) %}
+      {% set address = admin_oc_net_name | net_ip(host) %}
+      {% if address %}
+      {% set family = 'ipv6' if ':' in address else 'ipv4' %}
+      {% set rich_rule = 'rule family="' ~ family ~ '" source address="' ~ address ~ '" port port="' ~ stackhpc_snmp_exporter_port ~ '" protocol="tcp" accept' %}
+      {% set _ = rules.append({'rich_rule': rich_rule, 'network': admin_oc_net_name, 'state': 'enabled'}) %}
+      {% endif %}
+      {% endfor %}
+      {{ rules }}
+    enabled: "{{ seed_snmp_exporter_container_enabled | bool }}"
 
   # Node Exporter
   - rules:

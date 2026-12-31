@@ -1,0 +1,26 @@
+# yamllint disable-file
+---
+{% if seed_snmp_exporter_container_enabled | bool and groups.get('seed') and groups.get('snmp_exporter_targets') %}
+scrape_configs:
+{% for job, module in [('snmp', 'if_mib'), ('snmp-pfc', 'pfc_mib')] %}
+  - job_name: {{ job }}
+    scrape_interval: 1m
+    scrape_timeout: 45s
+    metrics_path: /snmp
+    params:
+      auth: [{{ 'switches' if stackhpc_snmp_exporter_auth else 'public_v2' }}]
+      module: [{{ module }}]
+    static_configs:
+{% for host in groups['snmp_exporter_targets'] | sort %}
+      - targets:
+          - {{ hostvars[host].snmp_exporter_target_address | default(host, true) | to_json }}
+        labels:
+          instance: {{ host | to_json }}
+{% endfor %}
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - target_label: __address__
+        replacement: {{ hostvars[groups['seed'][0]].seed_snmp_exporter_listen_address | to_json }}
+{% endfor %}
+{% endif %}

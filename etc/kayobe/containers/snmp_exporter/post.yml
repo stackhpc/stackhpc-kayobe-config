@@ -1,0 +1,13 @@
+---
+# Reload the files even after a retry of a deployment that already copied them.
+- name: Reload SNMP Exporter configuration
+  ansible.builtin.uri:
+    url: "http://{{ seed_snmp_exporter_listen_address }}/-/reload"
+    method: POST
+    use_proxy: false
+  register: snmp_exporter_reload
+  until: snmp_exporter_reload is succeeded
+  retries: 5
+  delay: 2
+  changed_when: false
+  no_log: true
