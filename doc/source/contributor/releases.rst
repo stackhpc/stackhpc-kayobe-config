@@ -60,10 +60,10 @@ before resuming the relevant components.
 Merging the PR triggers the promotion workflows for the refreshed artifacts, via
 ``stackhpc-promote.yml``. After merging, check that they succeed.
 
-The workflow also generates a release note listing the refreshed artifacts, and
-updates it when the workflow is run again for the same preparation branch. Edit
-the note to add anything operators need to know, such as CVE fixes. Once edited,
-it is no longer updated automatically.
+The workflow also generates a release note listing the refreshed artifacts and
+when they were built, and updates it when the workflow is run again for the
+same preparation branch. Edit the note to add anything operators need to know,
+such as CVE fixes. Once edited, it is no longer updated automatically.
 
 For an older release, first backport the workflow changes and all child
 workflow changes it dispatches to that release branch. Check that the release

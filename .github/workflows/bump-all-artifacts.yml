@@ -793,10 +793,15 @@ jobs:
         continue-on-error: true
         run: |
           # bumped FILE PATTERN
-          # Check whether the preparation branch sets a version in FILE.
+          # Check whether the preparation branch sets a version in FILE, and set
+          # date to the newest date in those versions, e.g. 20261230T184640.
           bumped() {
-            [[ -n "$(git diff -U0 "origin/$RELEASE_BRANCH...origin/$TARGET_BRANCH" -- "etc/kayobe/$1" |
-              grep -P "^\+$2" || true)" ]]
+            local versions
+            versions=$(git diff -U0 "origin/$RELEASE_BRANCH...origin/$TARGET_BRANCH" -- "etc/kayobe/$1" |
+              grep -P "^\+$2" || true)
+            date=$(grep -oE '[0-9]{8}T[0-9]{6}' <<< "$versions" | sort | tail -n 1 |
+              sed -E 's/^(.{4})(.{2})(.{2}).*/\1-\2-\3/' || true)
+            [[ -n "$versions" ]]
           }
           # add_item TEXT
           add_item() {
@@ -821,22 +826,22 @@ jobs:
             fi
             : > "$items"
             if bumped pulp-repo-versions.yml '(?!.*_modules_)stackhpc_'; then
-              add_item "The package repository snapshots have been updated."
+              add_item "The package repository snapshots have been updated${date:+. The newest is from $date}."
             fi
             if bumped pulp-ipa-image-versions.yml 'stackhpc_'; then
-              add_item "The Ironic Python Agent (IPA) images have been rebuilt."
+              add_item "The Ironic Python Agent (IPA) images were rebuilt${date:+ on $date}."
             fi
             if bumped pulp-host-image-versions.yml 'stackhpc_'; then
-              add_item "The overcloud host images have been rebuilt."
+              add_item "The overcloud host images were rebuilt${date:+ on $date}."
             fi
             if bumped kolla-image-tags.yml '    [a-z0-9-]+: '; then
-              add_item "The Kolla container images have been rebuilt."
+              add_item "The Kolla container images were rebuilt${date:+ on $date}."
             fi
             if bumped stackhpc.yml 'stackhpc_amphora_image_version:'; then
-              add_item "The Octavia Amphora image has been rebuilt."
+              add_item "The Octavia Amphora image was rebuilt${date:+ on $date}."
             fi
             if bumped pulp-repo-versions.yml '.*_modules_'; then
-              add_item "The OFED kernel modules have been rebuilt."
+              add_item "The OFED kernel modules were rebuilt${date:+ on $date}."
             fi
             if [[ ! -s "$items" ]]; then
               echo "No artifacts were bumped, so there is no need for a release note"
