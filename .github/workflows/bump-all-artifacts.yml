@@ -342,6 +342,17 @@ jobs:
               --jq '[.[] | select(.isCrossRepository | not) | .number][0] // empty'
           }
 
+          # fetch BRANCH...
+          # Fetch branches, retrying so that a brief outage does not lose results.
+          fetch() {
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              git fetch origin "$@" && return 0
+              sleep $((attempt * 5))
+            done
+            return 1
+          }
+
           # snapshots_hash
           # Hash package snapshots while ignoring OFED module snapshots, which
           # are updated by the OFED workflow itself.
@@ -444,6 +455,10 @@ jobs:
           refresh_snapshots() {
             local component=$1 run_id
             shift
+            # The new snapshots are based on this version of the file.
+            fetch "$TARGET_BRANCH" || return 1
+            git show "origin/$TARGET_BRANCH:etc/kayobe/pulp-repo-versions.yml" \
+              > "$STATE_DIR/$component.base" || return 1
             dispatch "$component" "$RELEASE_TRAIN_REPO" package-update-kayobe.yml main \
               "kayobe_config_branch=$TARGET_BRANCH" "$@" || return 1
             wait_for "$component" || return 1
@@ -505,7 +520,12 @@ jobs:
             for attempt in $(seq 1 5); do
               if git fetch origin "$TARGET_BRANCH" &&
                   git reset --hard "origin/$TARGET_BRANCH"; then
-                cp "$snapshot" "$versions" || return 1
+                # Keep any changes that were pushed during the refresh.
+                if ! git merge-file "$versions" "$STATE_DIR/$component.base" "$snapshot"; then
+                  echo "::error::$versions was changed on $TARGET_BRANCH during the refresh, and conflicts with the new snapshots"
+                  record "$component" failure "the new package snapshots conflict with other changes on the branch"
+                  return 1
+                fi
                 git add "$versions" || return 1
                 if git diff --cached --quiet; then
                   record "$component" success "package snapshots were already up to date"
@@ -555,7 +575,8 @@ jobs:
             echo "::error::$source_branch is for a different release ($source_release) to $RELEASE_BRANCH ($release)"
             exit 1
           fi
-          git switch -c "$TARGET_BRANCH" "origin/$source_branch"
+          # NOTE: The branch exists already if the workflow was run from it.
+          git switch -C "$TARGET_BRANCH" "origin/$source_branch"
           # Avoid building artifacts from a stale release branch. This does
           # nothing if the source branch is already up to date.
           if ! git merge --no-edit -m "Merge $RELEASE_BRANCH into $TARGET_BRANCH" "origin/$RELEASE_BRANCH"; then
@@ -792,6 +813,8 @@ jobs:
         if: ${{ always() && steps.previous.outcome == 'success' }}
         continue-on-error: true
         run: |
+          source "$HELPERS"
+
           # bumped FILE PATTERN
           # Check whether the preparation branch sets a version in FILE, and set
           # date to the newest date in those versions, e.g. 20261230T184640.
@@ -811,7 +834,7 @@ jobs:
           items="$RUNNER_TEMP/release-note-items"
           prefix=releasenotes/notes/refresh-artifacts
           for attempt in $(seq 1 5); do
-            git fetch origin "$RELEASE_BRANCH" "$TARGET_BRANCH"
+            fetch "$RELEASE_BRANCH" "$TARGET_BRANCH"
             git reset --hard "origin/$TARGET_BRANCH"
             # Ignore notes that are already on the release branch.
             note=$(git diff --name-only --no-renames --diff-filter=A \
@@ -880,7 +903,7 @@ jobs:
           update_state() {
             jq "$@" "$state" > "$state.new" && mv "$state.new" "$state"
           }
-          git fetch origin "$RELEASE_BRANCH" "$TARGET_BRANCH"
+          fetch "$RELEASE_BRANCH" "$TARGET_BRANCH"
           if [[ -f "$STATE_DIR/snapshots.hash" ]] &&
               [[ "$(snapshots_hash)" != "$(< "$STATE_DIR/snapshots.hash")" ]]; then
             touch "$STATE_DIR/package.changed"
