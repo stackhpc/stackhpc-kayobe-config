@@ -6,6 +6,27 @@ set -o xtrace
 set -o pipefail
 
 mkdir -p logs
+
+# Run a command, retrying with exponential backoff if it fails. Pulp can return
+# a 500 error when a manifest push takes longer than its immediate task timeout.
+retry() {
+  local attempts=5
+  local delay=10
+  local attempt
+  for ((attempt = 1; attempt <= attempts; attempt++)); do
+    if "$@"; then
+      return 0
+    fi
+    if ((attempt < attempts)); then
+      echo "Attempt $attempt of $attempts failed, retrying in ${delay}s: $*"
+      sleep "$delay"
+      delay=$((delay * 2))
+    fi
+  done
+  echo "Failed after $attempts attempts: $*"
+  return 1
+}
+
 images=$(cat all-pushed-images.txt | sort | uniq)
 
 # Filter out Ubuntu and Rocky Bifrost images
@@ -29,8 +50,9 @@ for base_image in $manifest_images; do
   done
   if [ -n "$arch_images" ]; then
     echo "Creating manifest for $base_image with images:$arch_images" | tee -a logs/manifest-creation.log
-    docker manifest create "$base_image" $arch_images | tee -a logs/manifest-creation.log
-    docker manifest push "$base_image" | tee -a logs/manifest-creation.log
+    # --amend allows a partially created local manifest list to be retried.
+    retry docker manifest create --amend "$base_image" $arch_images | tee -a logs/manifest-creation.log
+    retry docker manifest push "$base_image" | tee -a logs/manifest-creation.log
   else
     echo "No images found for $base_image, skipping." | tee -a logs/manifest-creation.log
   fi
