@@ -541,30 +541,31 @@ jobs:
           source "$HELPERS"
           # NOTE: The checkout fetched all branches, since fetch-depth is 0.
           if git show-ref --verify --quiet "refs/remotes/origin/$TARGET_BRANCH"; then
-            # Catch a preparation branch that belongs to another release.
-            release=$(git show "origin/$RELEASE_BRANCH:.gitreview" | grep ^defaultbranch=)
-            target=$(git show "origin/$TARGET_BRANCH:.gitreview" | grep ^defaultbranch=)
-            if [[ "$release" != "$target" ]]; then
-              echo "::error::$TARGET_BRANCH is for a different release ($target) to $RELEASE_BRANCH ($release)"
-              exit 1
-            fi
-            git switch -c "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
-            # Avoid building artifacts from a stale release branch. This does
-            # nothing if the preparation branch is already up to date.
-            if ! git merge --no-edit -m "Merge $RELEASE_BRANCH into $TARGET_BRANCH" "origin/$RELEASE_BRANCH"; then
-              git merge --abort || true
-              echo "::error::$TARGET_BRANCH is behind $RELEASE_BRANCH and cannot be merged automatically. Merge $RELEASE_BRANCH into it manually, then retry."
-              exit 1
-            fi
+            source_branch=$TARGET_BRANCH
           elif [[ "$GENERATED" == "true" ]]; then
-            git switch -c "$TARGET_BRANCH"
+            source_branch=$GITHUB_REF_NAME
           else
             echo "::error::Preparation branch $TARGET_BRANCH does not exist. Leave artifact_branch empty to generate one."
             exit 1
           fi
+          # Catch a branch that belongs to another release.
+          release=$(git show "origin/$RELEASE_BRANCH:.gitreview" | grep ^defaultbranch=)
+          source_release=$(git show "origin/$source_branch:.gitreview" | grep ^defaultbranch=)
+          if [[ "$release" != "$source_release" ]]; then
+            echo "::error::$source_branch is for a different release ($source_release) to $RELEASE_BRANCH ($release)"
+            exit 1
+          fi
+          git switch -c "$TARGET_BRANCH" "origin/$source_branch"
+          # Avoid building artifacts from a stale release branch. This does
+          # nothing if the source branch is already up to date.
+          if ! git merge --no-edit -m "Merge $RELEASE_BRANCH into $TARGET_BRANCH" "origin/$RELEASE_BRANCH"; then
+            git merge --abort || true
+            echo "::error::$source_branch is behind $RELEASE_BRANCH and cannot be merged automatically. Merge $RELEASE_BRANCH into it manually, then retry."
+            exit 1
+          fi
           validate_workflows
           if ! git push origin "HEAD:refs/heads/$TARGET_BRANCH"; then
-            echo "::error::Failed to push $TARGET_BRANCH. If this run merged changes to workflow files from $RELEASE_BRANCH, GITHUB_TOKEN may not push them. In that case, merge $RELEASE_BRANCH into $TARGET_BRANCH manually, then retry."
+            echo "::error::Failed to push $TARGET_BRANCH. If this run merged changes to workflow files from $RELEASE_BRANCH, GITHUB_TOKEN may not push them. In that case, merge $RELEASE_BRANCH into $source_branch manually, then retry."
             exit 1
           fi
 
