@@ -1,0 +1,29 @@
+---
+- name: Create the SNMP Exporter config directory
+  ansible.builtin.file:
+    path: /opt/kayobe/containers/snmp_exporter
+    state: directory
+    owner: root
+    group: "65534"
+    mode: "0750"
+  become: true
+
+- name: Copy the SNMP Exporter PFC module
+  ansible.builtin.copy:
+    src: "{{ kayobe_config_path }}/containers/snmp_exporter/pfc.yml"
+    dest: /opt/kayobe/containers/snmp_exporter/pfc.yml
+    owner: root
+    group: "65534"
+    mode: "0640"
+  become: true
+
+- name: Render SNMP Exporter authentication configuration
+  ansible.builtin.template:
+    src: "{{ kayobe_config_path }}/containers/snmp_exporter/auth.yml.j2"
+    dest: /opt/kayobe/containers/snmp_exporter/auth.yml
+    owner: root
+    group: "65534"
+    mode: "0640"
+  become: true
+  no_log: true
+  diff: false

@@ -164,6 +164,30 @@ seed_redfish_exporter_container:
     volumes: "/opt/kayobe/containers/redfish_exporter/redfish_exporter.yml:/redfish_exporter.yml:ro"
     restart_policy: unless-stopped
 
+# Seed container running Prometheus SNMP Exporter for switch monitoring.
+seed_snmp_exporter_container_enabled: "{{ stackhpc_enable_snmp_exporter }}"
+
+seed_snmp_exporter_listen_ip: "{{ admin_oc_net_name | net_ip }}"
+seed_snmp_exporter_listen_address: >-
+  {{ '[' ~ seed_snmp_exporter_listen_ip ~ ']' if ':' in seed_snmp_exporter_listen_ip else seed_snmp_exporter_listen_ip }}:{{ stackhpc_snmp_exporter_port }}
+
+seed_snmp_exporter_container:
+  snmp_exporter:
+    image: quay.io/prometheus/snmp-exporter
+    tag: "v0.25.0"
+    pre: "{{ kayobe_config_path }}/containers/snmp_exporter/pre.yml"
+    post: "{{ kayobe_config_path }}/containers/snmp_exporter/post.yml"
+    network_mode: host
+    user: "65534:65534"
+    command: >-
+      --web.listen-address {{ seed_snmp_exporter_listen_address }}
+      --config.file /etc/snmp_exporter/snmp.yml
+      --config.file /etc/snmp_exporter/kayobe/pfc.yml
+      --config.file /etc/snmp_exporter/kayobe/auth.yml
+    volumes:
+      - /opt/kayobe/containers/snmp_exporter:/etc/snmp_exporter/kayobe:ro,Z
+    restart_policy: unless-stopped
+
 # Container running Node Exporter to scrape metrics for the seed
 seed_node_exporter_container_enabled: true
 
@@ -185,6 +209,7 @@ seed_containers: >-
   {{ {} | combine(seed_pulp_container if seed_pulp_container_enabled | bool else {})
         | combine(seed_squid_container if seed_squid_container_enabled | bool else {})
         | combine(seed_redfish_exporter_container if seed_redfish_exporter_container_enabled | bool else {})
+        | combine(seed_snmp_exporter_container if seed_snmp_exporter_container_enabled | bool else {})
         | combine(stackhpc_extra_containers_node_exporter if seed_node_exporter_container_enabled | bool else{})
         | combine(seed_extra_containers) }}
 
