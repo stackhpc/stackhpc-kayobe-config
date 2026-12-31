@@ -104,8 +104,9 @@ jobs:
               echo "::error::update_branch requires push to be enabled"
               exit 1
             fi
-            if [[ "$SEED" == "true" && "$OVERCLOUD" != "true" ]]; then
-              echo "::error::update_branch requires both overcloud and seed images"
+            # The openstack tag is shared by the overcloud and seed images.
+            if [[ "$OVERCLOUD" != "true" || "$SEED" != "true" ]]; then
+              echo "::error::update_branch requires both overcloud and seed to be enabled, since their images share a tag"
               exit 1
             fi
           fi
