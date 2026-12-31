@@ -1,0 +1,652 @@
+---
+name: Bump all artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_branch:
+        description: Release branch to target with the PR (PR base)
+        type: string
+        required: true
+        default: stackhpc/2026.1
+      artifact_branch:
+        description: Existing preparation branch to resume, or leave empty to generate one
+        type: string
+        required: false
+        default: ''
+      runner_env:
+        description: Cloud to use for image builds
+        type: choice
+        default: SMS Lab
+        options:
+          - SMS Lab
+      all_components:
+        description: Run all components (ignored if any are individually selected)
+        type: boolean
+        required: false
+        default: true
+      package:
+        description: Refresh package repository snapshots
+        type: boolean
+        required: false
+        default: false
+      ipa:
+        description: Build IPA and deployment images
+        type: boolean
+        required: false
+        default: false
+      host:
+        description: Build overcloud host images
+        type: boolean
+        required: false
+        default: false
+      containers:
+        description: Build container images
+        type: boolean
+        required: false
+        default: false
+      amphora:
+        description: Build the Amphora image
+        type: boolean
+        required: false
+        default: false
+      ofed:
+        description: Build OFED kernel modules
+        type: boolean
+        required: false
+        default: false
+
+permissions: {}
+
+defaults:
+  run:
+    # Specifying bash explicitly enables pipefail.
+    shell: bash
+
+env:
+  RELEASE_BRANCH: ${{ inputs.release_branch }}
+
+jobs:
+  prepare:
+    name: Resolve inputs
+    if: github.repository == 'stackhpc/stackhpc-kayobe-config'
+    runs-on: ubuntu-24.04
+    permissions:
+      # Check for other runs using the same preparation branch.
+      actions: read
+    outputs:
+      # Space-separated list. No component name is a substring of another, so
+      # expressions can use contains() to check for a component.
+      requested: ${{ steps.components.outputs.requested }}
+      target_branch: ${{ steps.branch.outputs.target_branch }}
+    steps:
+      - name: Resolve components
+        id: components
+        env:
+          ALL_COMPONENTS: ${{ inputs.all_components }}
+          SELECTED: >-
+            ${{ inputs.package && 'package' || '' }}
+            ${{ inputs.ipa && 'ipa' || '' }}
+            ${{ inputs.host && 'host' || '' }}
+            ${{ inputs.containers && 'containers' || '' }}
+            ${{ inputs.amphora && 'amphora' || '' }}
+            ${{ inputs.ofed && 'ofed' || '' }}
+        run: |
+          # Remove the extra spaces left by components that are not selected.
+          requested=$(echo $SELECTED)
+          # all_components is enabled by default, so an individual selection
+          # takes precedence. Otherwise selecting one component without also
+          # disabling all_components would rebuild everything.
+          if [[ -z "$requested" && "$ALL_COMPONENTS" == "true" ]]; then
+            requested="package ipa host containers amphora ofed"
+          fi
+          if [[ -z "$requested" ]]; then
+            echo "::error::Select at least one component or enable all_components"
+            exit 1
+          fi
+          echo "requested=$requested" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Resolve the preparation branch
+        id: branch
+        env:
+          ARTIFACT_BRANCH: ${{ inputs.artifact_branch }}
+        run: |
+          validate_branch() {
+            if [[ ! "$2" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] ||
+                ! git check-ref-format "refs/heads/$2"; then
+              echo "::error::Invalid $1: '$2'"
+              exit 1
+            fi
+          }
+          validate_branch release_branch "$RELEASE_BRANCH"
+          target_branch=$ARTIFACT_BRANCH
+          if [[ -z "$target_branch" ]]; then
+            release=$(basename "$RELEASE_BRANCH")
+            target_branch="artifact-bump/$release/all-artifacts-$(date -u +%Y%m%d-%H%M%S)"
+          fi
+          validate_branch artifact_branch "$target_branch"
+          if [[ "$target_branch" == "$RELEASE_BRANCH" ]]; then
+            echo "::error::artifact_branch must not be the same as release_branch"
+            exit 1
+          fi
+          # Artifact bumps are pushed directly to the preparation branch.
+          if [[ "$target_branch" =~ ^(stackhpc(-rc|-dev)?/|main$|master$) ]]; then
+            echo "::error::artifact_branch must not be a release branch: $target_branch"
+            exit 1
+          fi
+          echo "target_branch=$target_branch" >> "$GITHUB_OUTPUT"
+          echo "::notice::Preparation branch: $target_branch"
+
+      # GitHub keeps at most one pending job in a concurrency group by default,
+      # and cancels it when another is queued. Refuse to queue behind an active
+      # run, since the components requested by a queued retry could be lost.
+      - name: Check that the preparation branch is not in use
+        if: inputs.artifact_branch != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # NOTE: This must match the name of the bump job.
+          JOB_NAME: Bump artifacts on ${{ steps.branch.outputs.target_branch }}
+        run: |
+          runs=$(gh api \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/bump-all-artifacts.yml/runs?per_page=100" \
+            --jq '.workflow_runs[] | select(.status != "completed") | .id')
+          for run_id in $runs; do
+            if [[ "$run_id" == "$GITHUB_RUN_ID" ]]; then
+              continue
+            fi
+            busy=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == env.JOB_NAME and .status != "completed") | .id')
+            if [[ -n "$busy" ]]; then
+              echo "::error::The preparation branch is in use by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id. Wait for it to finish or cancel it, then retry."
+              exit 1
+            fi
+          done
+
+  bump:
+    # NOTE: The prepare job uses this name to find runs using the same branch.
+    name: Bump artifacts on ${{ needs.prepare.outputs.target_branch }}
+    needs:
+      - prepare
+    runs-on: ubuntu-24.04
+    # NOTE: GitHub-hosted runners are limited to 6 hours. Waiting stops at
+    # WAIT_MINUTES, leaving time to report the results.
+    timeout-minutes: 350
+    permissions:
+      # Dispatch and cancel the build workflows.
+      actions: write
+      # Push to the preparation branch.
+      contents: write
+      # Create or update the pull request.
+      pull-requests: write
+    # Only serialise runs that push to the same preparation branch.
+    concurrency:
+      group: bump-all-artifacts-${{ needs.prepare.outputs.target_branch }}
+      cancel-in-progress: false
+    env:
+      COMPONENTS: ${{ needs.prepare.outputs.requested }}
+      RELEASE_TRAIN_REPO: stackhpc/stackhpc-release-train
+      RUNNER_ENV: ${{ inputs.runner_env }}
+      GENERATED: ${{ inputs.artifact_branch == '' }}
+      # Components that are built from the package repository snapshots.
+      SNAPSHOT_DEPENDENTS: host containers ofed
+      TARGET_BRANCH: ${{ needs.prepare.outputs.target_branch }}
+      WAIT_MINUTES: 320
+    steps:
+      # NOTE: gh, git, jq and yq are preinstalled on GitHub-hosted runners.
+      - name: Checkout the workflow source branch
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          # The scripts must match this version of the workflow, even if the
+          # branch has been updated since. This also fetches all branches.
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Set up helper scripts
+        id: helpers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-jinja2
+
+          STATE_DIR="$RUNNER_TEMP/artifact-bump"
+          mkdir -p "$STATE_DIR"
+          # Use copies of these scripts, since they may not exist on the
+          # preparation branch, which is checked out later.
+          cp tools/artifact-bump-helpers.sh tools/artifact_bump_report.py tools/commit-and-push.sh "$STATE_DIR"
+          echo "STATE_DIR=$STATE_DIR" >> "$GITHUB_ENV"
+          echo "HELPERS=$STATE_DIR/artifact-bump-helpers.sh" >> "$GITHUB_ENV"
+          echo "REPORT=$STATE_DIR/artifact_bump_report.py" >> "$GITHUB_ENV"
+          echo "DEADLINE=$(( $(date +%s) + WAIT_MINUTES * 60 ))" >> "$GITHUB_ENV"
+
+          source "$STATE_DIR/artifact-bump-helpers.sh"
+          for component in $COMPONENTS; do
+            record "$component" "not run"
+          done
+
+          git config user.name "stackhpc-ci"
+          git config user.email "22933334+stackhpc-ci@users.noreply.github.com"
+
+      - name: Create or resume the preparation branch
+        run: |
+          source "$HELPERS"
+          # NOTE: The checkout fetched all branches, since fetch-depth is 0.
+          if git show-ref --verify --quiet "refs/remotes/origin/$TARGET_BRANCH"; then
+            source_branch=$TARGET_BRANCH
+          elif [[ "$GENERATED" == "true" ]]; then
+            source_branch=$GITHUB_REF_NAME
+          else
+            echo "::error::Preparation branch $TARGET_BRANCH does not exist. Leave artifact_branch empty to generate one."
+            exit 1
+          fi
+          # Catch a branch that belongs to another release.
+          release=$(git show "origin/$RELEASE_BRANCH:.gitreview" | grep ^defaultbranch=)
+          source_release=$(git show "origin/$source_branch:.gitreview" | grep ^defaultbranch=)
+          if [[ "$release" != "$source_release" ]]; then
+            echo "::error::$source_branch is for a different release ($source_release) to $RELEASE_BRANCH ($release)"
+            exit 1
+          fi
+          git switch -C "$TARGET_BRANCH" "origin/$source_branch"
+          # Avoid building artifacts from a stale release branch. This does
+          # nothing if the source branch is already up to date.
+          if ! git merge --no-edit -m "Merge $RELEASE_BRANCH into $TARGET_BRANCH" "origin/$RELEASE_BRANCH"; then
+            git merge --abort || true
+            echo "::error::$source_branch is behind $RELEASE_BRANCH and cannot be merged automatically. Merge $RELEASE_BRANCH into it manually, then retry."
+            exit 1
+          fi
+          # The build workflows are dispatched from the preparation branch, so check
+          # that they can update it.
+          supported=true
+          for component in $COMPONENTS; do
+            # Package snapshots are updated by the release train.
+            if [[ "$component" == "package" ]]; then
+              continue
+            fi
+            workflow=.github/workflows/$(workflow_for "$component")
+            if [[ ! -f "$workflow" ]]; then
+              echo "::error::$component is not supported for $RELEASE_BRANCH: $workflow does not exist on $TARGET_BRANCH"
+              supported=false
+            elif ! yq -e '.on.workflow_dispatch.inputs | has("update_branch")' "$workflow" > /dev/null; then
+              echo "::error::$component is not supported for $RELEASE_BRANCH: $workflow on $TARGET_BRANCH has no update_branch input. Backport it to $RELEASE_BRANCH, or do not select $component."
+              supported=false
+            fi
+          done
+          if [[ "$supported" == "false" ]]; then
+            exit 1
+          fi
+          if ! git push origin "HEAD:refs/heads/$TARGET_BRANCH"; then
+            echo "::error::Failed to push $TARGET_BRANCH. If this run merged changes to workflow files from $RELEASE_BRANCH, GITHUB_TOKEN may not push them. In that case, merge $RELEASE_BRANCH into $source_branch manually, then retry."
+            exit 1
+          fi
+
+      # The results of each component are saved in a comment in the pull request
+      # description, so that a retry of some components does not hide the results
+      # of the others.
+      - name: Load the results of previous runs
+        id: previous
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          source "$HELPERS"
+          pr_number=$(find_pr)
+          description=
+          if [[ -n "$pr_number" ]]; then
+            description=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr_number" --jq '.body // ""')
+          fi
+          printf '%s' "$description" | "$REPORT" load --pr-number "$pr_number"
+
+      # NOTE: The component steps below use continue-on-error so that one failure
+      # does not prevent the other components from running. The results are
+      # recorded, reported in the pull request, and checked in the last step.
+
+      - name: Update package repository snapshots
+        id: package_update
+        if: contains(needs.prepare.outputs.requested, 'package')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+        run: |
+          source "$HELPERS"
+          # The new snapshots are based on this version of the file.
+          fetch "$TARGET_BRANCH"
+          git show "origin/$TARGET_BRANCH:etc/kayobe/pulp-repo-versions.yml" > "$STATE_DIR/package.base"
+          dispatch package "$RELEASE_TRAIN_REPO" package-update-kayobe.yml main \
+            -f "kayobe_config_branch=$TARGET_BRANCH"
+          wait_for package
+          # This is a failure until the snapshots have been committed.
+          record package failure "the package snapshots were refreshed, but not downloaded and committed"
+          echo "run_id=$(basename "$(cat "$STATE_DIR/package.url")")" >> "$GITHUB_OUTPUT"
+
+      - name: Download package repository snapshots
+        id: package_download
+        if: steps.package_update.outcome == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          github-token: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+          repository: ${{ env.RELEASE_TRAIN_REPO }}
+          run-id: ${{ steps.package_update.outputs.run_id }}
+          name: pulp-repo-versions.yml
+          path: ${{ runner.temp }}/package-snapshots
+
+      - name: Commit package repository snapshots
+        if: steps.package_update.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+          DOWNLOAD_OUTCOME: ${{ steps.package_download.outcome }}
+          RUN_ID: ${{ steps.package_update.outputs.run_id }}
+        run: |
+          source "$HELPERS"
+          if [[ "$DOWNLOAD_OUTCOME" != "success" ]]; then
+            artifact_id=$(gh api \
+              "repos/$RELEASE_TRAIN_REPO/actions/runs/$RUN_ID/artifacts?per_page=100" \
+              --jq '[.artifacts[] | select(.name == "pulp-repo-versions.yml") | .id][0] // empty')
+            if [[ -n "$artifact_id" ]]; then
+              record package failure "failed to download the package snapshots artifact"
+              exit 1
+            fi
+            record package success "no package snapshots changed"
+            exit 0
+          fi
+          versions=etc/kayobe/pulp-repo-versions.yml
+          snapshot=$(find "$RUNNER_TEMP/package-snapshots" -type f -name pulp-repo-versions.yml -print -quit)
+          fetch "$TARGET_BRANCH"
+          git reset --hard "origin/$TARGET_BRANCH"
+          # Keep any changes that were pushed during the refresh.
+          if ! git merge-file "$versions" "$STATE_DIR/package.base" "$snapshot"; then
+            echo "::error::$versions was changed on $TARGET_BRANCH during the refresh, and conflicts with the new snapshots"
+            record package failure "the new package snapshots conflict with other changes on the branch"
+            exit 1
+          fi
+          if git diff --quiet; then
+            record package success "package snapshots were already up to date"
+            exit 0
+          fi
+          if ! "$STATE_DIR/commit-and-push.sh" "$TARGET_BRANCH" "Bump Pulp repository snapshots" "$versions"; then
+            record package failure "failed to push package snapshots"
+            exit 1
+          fi
+          record package success
+
+      # Do not build artifacts from stale package snapshots. The components that
+      # depend on them are only built if this step sets the ready output.
+      - name: Check that the package snapshots are ready
+        id: snapshots
+        run: |
+          source "$HELPERS"
+          # If package was not requested, this is the result of a previous run.
+          package_status=$(cat "$STATE_DIR/package.status")
+          if [[ "$package_status" == "success" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for component in $SNAPSHOT_DEPENDENTS; do
+            if requested "$component"; then
+              echo "::error::Not building $component, because the result of the last package refresh on $TARGET_BRANCH is: $package_status. Retry with package selected as well."
+              record "$component" "not run" "the package snapshot refresh did not succeed"
+            fi
+          done
+
+      - name: Dispatch artifact builds
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAPSHOTS_READY: ${{ steps.snapshots.outputs.ready }}
+        run: |
+          source "$HELPERS"
+          result=0
+          # Used to check that the snapshots did not change during the builds.
+          fetch "$TARGET_BRANCH"
+          snapshots_hash > "$STATE_DIR/dispatched.hash"
+          # The OFED build has to wait for the host images, so dispatch them
+          # first to get ahead of the other builds in the runner queue.
+          if requested host && [[ "$SNAPSHOTS_READY" == "true" ]]; then
+            dispatch_build host -f "runner_env=$RUNNER_ENV" -f create_skc_pr=false \
+              -f rocky10=true -f rocky10-aarch64=true -f ubuntu-noble=true || result=1
+          fi
+          if requested containers && [[ "$SNAPSHOTS_READY" == "true" ]]; then
+            # FIXME: Stop pushing images with critical CVEs once the current
+            # container vulnerabilities are resolved.
+            dispatch_build containers -f "runner_env=$RUNNER_ENV" \
+              -f overcloud=true -f seed=true -f rocky-linux-10=true -f ubuntu-noble=true \
+              -f push=true -f sbom=true -f push-critical=true || result=1
+          fi
+          if requested ipa; then
+            dispatch_build ipa -f "runner_env=$RUNNER_ENV" \
+              -f rocky10=true -f rocky10-aarch64=true -f ubuntu-noble=true || result=1
+          fi
+          if requested amphora; then
+            dispatch_build amphora -f "runner_env=$RUNNER_ENV" -f create_skc_pr=false || result=1
+          fi
+          exit "$result"
+
+      # The OFED builder VM boots from the overcloud host image.
+      - name: Wait for the overcloud host image build
+        if: contains(needs.prepare.outputs.requested, 'host')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          source "$HELPERS"
+          if [[ -s "$STATE_DIR/host.url" ]]; then
+            wait_for host
+          fi
+
+      - name: Build OFED kernel modules
+        if: contains(needs.prepare.outputs.requested, 'ofed') && steps.snapshots.outputs.ready == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          source "$HELPERS"
+          dispatch_build ofed -f rocky10=true
+          wait_for ofed
+
+      # Container image builds take the longest, so wait for them last.
+      - name: Wait for the remaining artifact builds
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          source "$HELPERS"
+          result=0
+          for component in ipa amphora containers; do
+            if [[ -s "$STATE_DIR/$component.url" ]]; then
+              wait_for "$component" || result=1
+            fi
+          done
+          exit "$result"
+
+      # If this run was explicitly cancelled, cancel its builds so that they
+      # cannot update the preparation branch during a retry. If WAIT_MINUTES was
+      # exceeded, leave them running so that long container builds can finish.
+      # NOTE: GitHub only allows a few minutes for this if the job was cancelled.
+      - name: Cancel unfinished builds
+        if: ${{ cancelled() && steps.helpers.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TRAIN_TOKEN: ${{ secrets.STACKHPC_RELEASE_TRAIN_TOKEN }}
+        run: |
+          source "$HELPERS"
+
+          # cancel_run COMPONENT
+          # Cancel the run started by dispatch, and record the result. This does not force
+          # cancellation, so that the run can clean up its resources.
+          cancel_run() {
+            local component=$1 path conclusion status attempt
+            path=$(run_path "$component")
+            status=$(cat "$STATE_DIR/$component.status")
+            if [[ "$status" == "starting" || "$status" == "running" ]]; then
+              status=cancelled
+            fi
+            for attempt in 1 2 3; do
+              if gh api --method POST "$path/cancel" > /dev/null; then
+                record "$component" "$status" "the run was asked to cancel"
+                return 0
+              fi
+              # The request is rejected if the run has already finished.
+              conclusion=$(gh api "$path" --jq '.conclusion // ""') || conclusion=
+              # Package snapshots must also be committed after the run.
+              if [[ "$conclusion" == "success" && "$component" != "package" ]]; then
+                record "$component" success
+                return 0
+              elif [[ -n "$conclusion" ]]; then
+                record "$component" "$status" "run finished with: $conclusion, but its results were not used"
+                return 0
+              fi
+              sleep $((attempt * 2))
+            done
+            echo "::warning::Failed to cancel $(cat "$STATE_DIR/$component.url"). Cancel it manually."
+            record "$component" "$status" "failed to cancel the run, so it may still be in progress"
+            return 1
+          }
+
+          result=0
+          for component in $COMPONENTS; do
+            if [[ ! -s "$STATE_DIR/$component.url" || -f "$STATE_DIR/$component.finished" ]]; then
+              continue
+            fi
+            if [[ "$component" == "package" ]]; then
+              GH_TOKEN=$RELEASE_TRAIN_TOKEN cancel_run package || result=1
+            else
+              cancel_run "$component" || result=1
+            fi
+          done
+          exit "$result"
+
+      # Generate a release note from the versions that differ from the release
+      # branch. If a previous run added a note to the preparation branch, update
+      # it. A failure here must not prevent the pull request update.
+      - name: Update the release note
+        if: ${{ always() && steps.previous.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          source "$HELPERS"
+          fetch "$RELEASE_BRANCH" "$TARGET_BRANCH"
+          git reset --hard "origin/$TARGET_BRANCH"
+          # Ignore notes that are already on the release branch.
+          prefix=releasenotes/notes/refresh-artifacts
+          note=$(git diff --name-only --no-renames --diff-filter=A \
+            "origin/$RELEASE_BRANCH...origin/$TARGET_BRANCH" -- "$prefix-*.yaml" | tail -n 1)
+          if [[ -z "$note" ]]; then
+            # Use the same name format as "reno new", which ends with a random ID
+            # of 16 hexadecimal digits.
+            note="$prefix-$(openssl rand -hex 8).yaml"
+          elif [[ "$(git log -1 --format=%ae -- "$note")" != "$(git config user.email)" ]]; then
+            echo "::warning::$note was edited manually, so it was not updated. Check that it covers all of the refreshed artifacts."
+            exit 0
+          fi
+          "$REPORT" release-note > "$note"
+          if [[ ! -s "$note" ]]; then
+            echo "No artifacts were bumped, so there is no need for a release note"
+            rm "$note"
+            # A note from a previous run is tracked, so commit its removal.
+            if [[ -z "$(git ls-files -- "$note")" ]]; then
+              exit 0
+            fi
+          fi
+          "$STATE_DIR/commit-and-push.sh" "$TARGET_BRANCH" "Update artifact refresh release note" "$note"
+
+      # Persist all results in the pull request, including when this run was
+      # cancelled after committing some artifacts.
+      - name: Create or update the pull request
+        if: ${{ always() && steps.previous.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_STATUS: ${{ job.status }}
+          # Jinja template, rendered by tools/artifact_bump_report.py. The other
+          # environment variables of this step can be used in it.
+          PR_TEMPLATE: |
+            ## Automated artifact refresh
+
+            Prepared changes on `{{ TARGET_BRANCH }}` for `{{ RELEASE_BRANCH }}`.
+
+            > **After merging:** the promotion pipelines automatically publish the refreshed artifacts.
+
+            ### Results
+
+            **Components requested in the latest run:** `{{ COMPONENTS.split() | join(', ') }}` ([workflow run]({{ runs_url }}/{{ GITHUB_RUN_ID }})){{ ' (cancelled)' if JOB_STATUS == 'cancelled' }}
+
+            The most recent result of each component that has been requested on this branch:
+
+            | Component | Result | Build | Requested by | Details |
+            | --- | --- | --- | --- | --- |
+            {% for component in all_components if component in results %}
+            {% set result = results[component] %}
+            | `{{ component }}` | {{ result.status }} | {% if result.url %}[run]({{ result.url }}){% endif %} | {% if result.bump_run == GITHUB_RUN_ID %}latest run{% else %}[earlier run]({{ runs_url }}/{{ result.bump_run }}){% endif %} | {{ result.detail }} |
+            {% endfor %}
+            {% if 'package' in failed %}
+
+            > **Warning:** The package snapshot refresh did not succeed. The components that depend on it (`{{ SNAPSHOT_DEPENDENTS.split() | join(', ') }}`) are not built until it does, and any existing results for them are from the previous snapshots.
+            {% endif %}
+
+            ### Changes on this branch
+
+            {{ commits or 'None.' }}
+            {% if failed %}
+
+            ### Retrying
+
+            {% if keep_branch %}
+            Check that the runs above are no longer in progress, then run the **Bump all artifacts** workflow with `artifact_branch` set to this preparation branch, and only the components to retry selected:
+            {% else %}
+            No changes were committed on this branch, so run the **Bump all artifacts** workflow without `artifact_branch` to start a fresh preparation branch:
+            {% endif %}
+
+            ```
+            gh workflow run bump-all-artifacts.yml --repo {{ GITHUB_REPOSITORY }} --ref {{ GITHUB_REF_NAME }} \
+              -f release_branch={{ RELEASE_BRANCH }} \
+            {% if keep_branch %}
+              -f artifact_branch={{ TARGET_BRANCH }} \
+            {% endif %}
+              -f all_components=false {{ retry_inputs }}
+            ```
+            {% endif %}
+
+            <!-- Used by the next run on this branch. Do not edit. -->
+            <!-- artifact-bump-snapshots: {{ snapshots }} -->
+            <!-- artifact-bump-state: {{ saved_results }} -->
+        run: |
+          source "$HELPERS"
+
+          fetch "$RELEASE_BRANCH" "$TARGET_BRANCH"
+          commits=$(git log --no-merges --reverse --format='- %s (%h)' \
+            "origin/$RELEASE_BRANCH..origin/$TARGET_BRANCH")
+          title="Bump artifacts for $RELEASE_BRANCH"
+          pr_number=$(find_pr)
+          body="$RUNNER_TEMP/pr-body.md"
+          snapshots=$(snapshots_hash)
+          "$REPORT" pr-description --commits "$commits" --snapshots "$snapshots" \
+            --pr-number "$pr_number" > "$body"
+          cat "$body" >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ -z "$commits" ]]; then
+            echo "::warning::No artifacts were bumped on $TARGET_BRANCH, so there is nothing to propose in a pull request"
+            exit 0
+          fi
+          if [[ -n "$pr_number" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/pulls/$pr_number" \
+              -f title="$title" -F body="@$body" --jq .html_url
+          else
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base "$RELEASE_BRANCH" \
+              --head "$TARGET_BRANCH" \
+              --title "$title" \
+              --body-file "$body" \
+              --label automated
+          fi
+
+      - name: Fail if any components did not succeed
+        if: ${{ !cancelled() && steps.previous.outcome == 'success' }}
+        run: |
+          result=0
+          for component in $COMPONENTS; do
+            status=$(< "$STATE_DIR/$component.status")
+            detail=$(< "$STATE_DIR/$component.detail")
+            if [[ "$status" != "success" ]]; then
+              echo "::error::$component: $status${detail:+ ($detail)}"
+              result=1
+            fi
+          done
+          exit "$result"

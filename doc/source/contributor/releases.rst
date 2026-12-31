@@ -27,10 +27,46 @@ targeting ``stackhpc-dev/<current_release>`` into
 Release Train
 -------------
 
-After a release candidate is branched, Relase Train needs to be prepared for
-the upcoming release. Currently, toil work for preparing Release Train (Syncing
-new packages, building host/container/etc images) is manual. This will
-be replaced with a CI workflow in the future.
+After a release candidate is branched, Release Train needs to be prepared for
+the upcoming release. The
+`Bump all artifacts workflow
+<https://github.com/stackhpc/stackhpc-kayobe-config/actions/workflows/bump-all-artifacts.yml>`_
+automates the preparation of a PR containing the refreshed artifacts.
+
+Run it from the release branch and leave ``artifact_branch`` empty to create a
+new preparation branch. The workflow can refresh package snapshots and build
+IPA, host, container, Amphora, and OFED artifacts. The independent image
+builds run in parallel where possible; OFED is started after the host image
+build because the OFED builder VM boots from the new host image.
+
+The workflow records the preparation branch and component results in the PR. If
+a component fails or times out, wait for its build to finish or cancel it, then
+run the command in the ``Retrying`` section of the PR description. If no
+changes were committed, no PR is created; use the command in the workflow run
+summary instead, which may start a new preparation branch. Selecting
+``all_components`` is not required for a retry.
+
+OFED version changes, such as a new DOCA version or Rocky minor release, remain
+intentional configuration changes and must be made on the preparation branch
+before resuming the relevant components.
+
+Merging the PR triggers the promotion workflows for the refreshed artifacts, via
+``stackhpc-promote.yml``. After merging, check that they succeed.
+
+The workflow also generates a release note listing the refreshed artifacts and
+when they were built, and updates it when the workflow is run again for the
+same preparation branch. Edit the note to add anything operators need to know,
+such as CVE fixes. Once edited, it is no longer updated automatically.
+
+For an older release, first backport the workflow changes and all child
+workflow changes it dispatches to that release branch. Check that the release
+has matching workflow inputs, image/version files, package snapshot variable
+names, supported distributions, and required runner/environment
+configuration; do not assume that a 2026.1 workflow can run unchanged against
+an earlier release. In particular, ``stackhpc/2023.1`` does not currently have
+the IPA, Amphora, or OFED workflows used by this automation, so supporting it
+requires porting those build/update workflows (or deliberately excluding those
+components), not just adding the orchestration workflow.
 
 Syncing package repositories
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
