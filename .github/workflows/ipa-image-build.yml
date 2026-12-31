@@ -22,6 +22,10 @@ on:
         options:
           - SMS Lab
           - Leafcloud
+      update_branch:
+        description: Branch on which to update the built image tags
+        type: string
+        required: false
     secrets:
       KAYOBE_VAULT_PASSWORD_CI_BUILDER:
         required: true
@@ -31,6 +35,12 @@ on:
         required: true
       OS_APPLICATION_CREDENTIAL_SECRET:
         required: true
+
+# Do not run overlapping builds that update the same branch. Runs that do not
+# update a branch each have their own group, so are not affected.
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.update_branch || github.run_id }}
+  cancel-in-progress: false
 
 env:
   ANSIBLE_FORCE_COLOR: True
@@ -653,3 +663,28 @@ jobs:
           OS_APPLICATION_CREDENTIAL_ID: ${{ secrets.OS_APPLICATION_CREDENTIAL_ID }}
           OS_APPLICATION_CREDENTIAL_SECRET: ${{ secrets.OS_APPLICATION_CREDENTIAL_SECRET }}
         if: always()
+
+  update-ipa-image-tags:
+    name: Update IPA image tags
+    # Build jobs for distributions that were not selected are skipped. They are
+    # also skipped if there is no tag, in which case there is nothing to update.
+    if: >-
+      !cancelled() &&
+      needs.create-tag.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      inputs.update_branch != ''
+    needs:
+      - create-tag
+      - ipa-image-build
+      - ipa-image-build-aarch64
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/update-ipa-image-tags.yml
+    with:
+      rocky10_tag: ${{ inputs.rocky10 && needs.create-tag.outputs.ipa_image_tag || '' }}
+      rocky10_aarch64_tag: ${{ inputs.rocky10-aarch64 && needs.create-tag.outputs.ipa_image_tag || '' }}
+      ubuntu_noble_tag: ${{ inputs.ubuntu-noble && needs.create-tag.outputs.ipa_image_tag || '' }}
+      target_branch: ${{ inputs.update_branch }}
+      create_pr: false
