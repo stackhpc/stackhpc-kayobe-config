@@ -784,6 +784,80 @@ jobs:
           done
           exit "$result"
 
+      # Generate a release note from the versions that differ from the release
+      # branch. If a previous run added a note to the preparation branch, update
+      # it. A failure here must not prevent the pull request update.
+      - name: Update the release note
+        if: ${{ always() && steps.previous.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          # bumped FILE PATTERN
+          # Check whether the preparation branch sets a version in FILE.
+          bumped() {
+            [[ -n "$(git diff -U0 "origin/$RELEASE_BRANCH...origin/$TARGET_BRANCH" -- "etc/kayobe/$1" |
+              grep -P "^\+$2" || true)" ]]
+          }
+          # add_item TEXT
+          add_item() {
+            printf '  - |\n    %s\n' "$1" >> "$items"
+          }
+
+          items="$RUNNER_TEMP/release-note-items"
+          prefix=releasenotes/notes/refresh-artifacts
+          for attempt in $(seq 1 5); do
+            git fetch origin "$RELEASE_BRANCH" "$TARGET_BRANCH"
+            git reset --hard "origin/$TARGET_BRANCH"
+            # Ignore notes that are already on the release branch.
+            note=$(git diff --name-only --no-renames --diff-filter=A \
+              "origin/$RELEASE_BRANCH...origin/$TARGET_BRANCH" -- "$prefix-*.yaml" | tail -n 1)
+            if [[ -z "$note" ]]; then
+              # Use the same name format as "reno new", which ends with a random
+              # ID of 16 hexadecimal digits.
+              note="$prefix-$(openssl rand -hex 8).yaml"
+            elif [[ "$(git log -1 --format=%ae -- "$note")" != "$(git config user.email)" ]]; then
+              echo "::warning::$note was edited manually, so it was not updated. Check that it covers all of the refreshed artifacts."
+              exit 0
+            fi
+            : > "$items"
+            if bumped pulp-repo-versions.yml '(?!.*_modules_)stackhpc_'; then
+              add_item "The package repository snapshots have been updated."
+            fi
+            if bumped pulp-ipa-image-versions.yml 'stackhpc_'; then
+              add_item "The Ironic Python Agent (IPA) images have been rebuilt."
+            fi
+            if bumped pulp-host-image-versions.yml 'stackhpc_'; then
+              add_item "The overcloud host images have been rebuilt."
+            fi
+            if bumped kolla-image-tags.yml '    [a-z0-9-]+: '; then
+              add_item "The Kolla container images have been rebuilt."
+            fi
+            if bumped stackhpc.yml 'stackhpc_amphora_image_version:'; then
+              add_item "The Octavia Amphora image has been rebuilt."
+            fi
+            if bumped pulp-repo-versions.yml '.*_modules_'; then
+              add_item "The OFED kernel modules have been rebuilt."
+            fi
+            if [[ ! -s "$items" ]]; then
+              echo "No artifacts were bumped, so there is no need for a release note"
+              exit 0
+            fi
+            { echo "---"; echo "features:"; cat "$items"; } > "$note"
+            git add "$note"
+            if git diff --cached --quiet; then
+              echo "$note is already up to date"
+              exit 0
+            fi
+            git commit -m "Update artifact refresh release note"
+            # Artifact builds may push to the same branch concurrently.
+            if git push origin "HEAD:refs/heads/$TARGET_BRANCH"; then
+              exit 0
+            fi
+            echo "Attempt $attempt to push to $TARGET_BRANCH failed"
+            sleep $((attempt * 5))
+          done
+          echo "::error::Failed to push the release note to $TARGET_BRANCH"
+          exit 1
+
       # Persist all results in the pull request, including when this run was
       # cancelled after committing some artifacts.
       - name: Create or update the pull request
