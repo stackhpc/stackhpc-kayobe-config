@@ -282,15 +282,15 @@ Ceph Commands
 ~~~~~~~~~~~~~
 
 It is possible to run an arbitrary list of commands against the cluster after
-deployment by setting the ``cephadm_commands_pre`` and ``cephadm_commands_post``
-variables. Each should be a list of commands to pass to ``cephadm shell --
-ceph``. For example:
+deployment by setting the ``cephadm_commands_pre_extra`` and
+``cephadm_commands_post_extra`` variables. Each should be a list of commands to
+pass to ``cephadm shell -- ceph``. For example:
 
 .. code:: yaml
 
    # A list of commands to pass to cephadm shell -- ceph. See stackhpc.cephadm.commands
    # for format.
-   cephadm_commands_pre:
+   cephadm_commands_pre_extra:
     # Configure Prometheus exporter to listen on a specific interface. The default
     # is to listen on all interfaces.
     - "config set mgr mgr/prometheus/server_addr 10.0.0.1"
@@ -300,6 +300,10 @@ Both variables have the same format, however commands in the
 post-deployment configuration is applied. Commands in the
 ``cephadm_commands_post`` list are executed after the rest of the Ceph
 post-deployment configuration is applied.
+
+``cephadm_commands_pre`` and ``cephadm_commands_post`` are each composed of a
+default list and an extra list, so setting either of those variables directly
+discards those default lists.
 
 Messenger v2 encryption in transit
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -313,7 +317,7 @@ but this is not used by default. It may be enabled as follows:
 
    # A list of commands to pass to cephadm shell -- ceph. See stackhpc.cephadm.commands
    # for format.
-   cephadm_commands_pre:
+   cephadm_commands_pre_extra:
     # Enable messenger v2 encryption in transit.
     - "config set global ms_cluster_mode secure"
     - "config set global ms_service_mode secure"
